@@ -530,6 +530,12 @@ ccs session search "验证脚本 打包脚本"    # 等价，引号内也会拆�
 # 把整个查询当作一个短语，不拆分
 ccs session search "验证脚本 打包脚本" --phrase
 
+# 连工具输出（命令输出、读文件结果、报错）一起搜；全量读原始 JSONL，较慢
+ccs session search "checksum mismatch" --deep
+
+# 以 - 开头的词用 -- 隔开
+ccs session search -- --max-columns
+
 # 重命名会话（仅 Claude Code）
 ccs session rename <session-id> "新的标题"
 
@@ -561,6 +567,19 @@ ccs session keep <session-id>
 **Session ID 前缀。** 所有按 ID 定位的命令（`show`、`rename`、`delete`、`explain`、`restore`、`keep` 等）都接受 ID 前缀，最少 4 个字符，可以直接粘贴 `list`/`search` 输出里的短 ID。完整 ID 精确匹配优先于前缀匹配，因此一个恰好是另一个 ID 前缀的完整 ID 不会被判为歧义；前缀命中多个会话时会列出候选要求收窄。
 
 **搜索关键词拆分。** `search` 把所有参数按空白拆分成多个关键词做 AND 匹配，因此 `search A B` 与 `search "A B"` 等价——引号不会让整串变成一个关键词。确实要匹配含空格的整串时加 `--phrase`。
+
+**搜索范围与速度。** 默认匹配用户消息、助手回复和工具输入：Bash 命令及其 description、文件路径、Grep/Glob pattern、子代理 prompt、URL、skill 参数。工具输出里含 error/failed/fatal/panic/错误/失败 等标记的短行（每段最多 20 行、每行截到 300 字）也进索引，Read/Grep/Glob 读到的代码除外。Edit/Write 的正文不进索引。这些文本存在 `{config_dir}/search-index/` 下的增量索引里，约占原始 JSONL 的 1%，所以热查询在 1 秒左右。首次运行要全量建索引，之后只解析会话文件新追加的部分，会话被改写时重建该条。其余工具输出（普通命令输出、读文件结果）体积太大，不进索引，以下两种情况才搜：
+
+- 加 `--deep`：扫描所有会话的工具输出，先用原始字节过滤掉不可能命中的文件，但仍然要读完全部 JSONL；
+- 默认搜索零命中，且能识别当前项目时：自动只扫当前项目的工具输出。
+
+只靠工具输出命中的会话排在有消息命中的会话之后，文本输出标 `[T]`，JSON 中 `match_in` 为 `tool_output`。`show --around` 用同一套内容：关键词只在工具输出里时，锚定到产生该输出的那一轮，并附一行 `[Tool output] …`。
+
+**结果数量。** `-n` 限制的是会话数（memory 文件同理），默认 10；每个会话最多展示 3 条命中，JSON 中 `match_count` 给出该会话的完整命中数（上限 20），`total_sessions` 给出命中会话总数。标题在 JSON 中截到 120 字。
+
+**调用方上下文。** 运行在 Claude Code 里时（有 `CLAUDE_CODE_SESSION_ID`），当前会话会排到最后并标 `(current)`。当前会话里有你刚输入的查询本身，它的内容也已经在上下文里了。当前项目的会话有小幅加分。当前项目按以下顺序确定：`-p` 指定的项目、当前会话所属项目、cwd 最近祖先目录对应的项目、cwd 目录名。`-p` 不区分大小写。
+
+**零命中兜底。** 没有会话命中时，输出当前项目最近 5 个会话（排除当前会话），每个带最近 3 条用户提问；识别不出项目时，列全局最近的会话。JSON 中放在 `fallback.recent_sessions`。零命中还会给 `hint`，例如中文长词按字面子串匹配，建议拆成 2-3 字的多个词。
 
 **邻近度排序。** 多关键词命中时，同一条消息内关键词挨得越近，排序越靠前：搜「A B」而原文写作「AB」或「A和B」的会话会显著上浮。这是加权而非硬性置顶，时间新旧与命中次数仍然参与打分。文本输出用 ⚡ 标记完全相邻的命中，JSON 输出对应 `proximity`（0–1，越大越近）与 `keyword_gap`（关键词之间的字符间隔，`0` 表示相邻，`null` 表示 OR 部分命中）。
 

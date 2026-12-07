@@ -38,6 +38,7 @@ cargo install --path . --force
 - `SessionIdentity` 必须始终使用 `(source, session_id)`；所有 mutation 在锁内 reload，degraded scan 禁止 destructive action。
 - `TemporaryCwd` / `FixtureTemporaryCwd` 必须读 `MaintenanceCandidate::cwd`，**禁止**读 `project_dir`。
 - Session index cache 为 v5（含 `cwd`）；mtime 早于 24h 的 `trusted_fingerprint` 复用扫描指纹，禁止维护流程再独立全量 `fingerprint_file`，且回收时的动作时指纹校验不得移除（改动前先读 `local/notes.md` 2026-08-21 条目）。
+- `session search` 读 `{config_dir}/search-index/` 增量文本索引：改了 `tool_use_search_text` / `entry_search_text` / `tool_result_error_lines` / `extract_display_content_full` 的抽取规则，必须 bump `session_search::INDEX_FORMAT_VERSION`，否则旧索引会继续用旧规则的结果；工具输出不进索引，只在 `--deep` 或零命中时按项目深扫。
 - 计数/展示类需求禁止走 `discover_sessions` 全量解析，改用 `count_unique_sessions` / `parser::first_entry_value` 流式早退；push 的 `content_hash` 保持循环外 rayon 并行预计算。
 
 ### 5. 复用与扩展点收敛

@@ -67,6 +67,10 @@ use crate::sync::discovery::{
 use crate::sync::tombstone::{DeleteReason, DeletionRecord, TombstoneRegistry};
 use crate::sync::SyncState;
 
+mod search;
+pub use search::handle_session_search;
+use search::*;
+
 fn cleanup_available(source: SessionSourceFilter) -> bool {
     source.includes(SessionSource::Claude)
 }
@@ -353,6 +357,12 @@ fn visibility_label(summary: &SessionSummary, visibility: &VisibilityIndex) -> &
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Case-insensitive project-name comparison for `-p/--project` filters, so
+/// `-p cliproxyapi` finds `CLIProxyAPI`.
+fn project_name_matches(project_name: &str, filter: &str) -> bool {
+    project_name.eq_ignore_ascii_case(filter.trim())
+}
+
 fn assemble_query_summaries_with_roots(
     active: Vec<SessionSummary>,
     visibility: &VisibilityIndex,
@@ -386,7 +396,7 @@ fn assemble_query_summaries_with_roots(
         if !active_only && !include_hidden && lifecycle == LifecycleState::Hidden {
             continue;
         }
-        if project_filter.is_some_and(|name| summary.project_name != name) {
+        if project_filter.is_some_and(|name| !project_name_matches(&summary.project_name, name)) {
             continue;
         }
         identities.insert(identity);
@@ -399,7 +409,8 @@ fn assemble_query_summaries_with_roots(
             .context("load session maintenance state for recycled query")?;
         let maintenance_roots = maintenance_roots_for_handler(config_dir, roots);
         for summary in load_recycled_summaries(&maintenance_roots, &state, source)? {
-            if project_filter.is_some_and(|name| summary.project_name != name) {
+            if project_filter.is_some_and(|name| !project_name_matches(&summary.project_name, name))
+            {
                 continue;
             }
             let identity = summary.identity()?;
@@ -1374,7 +1385,8 @@ fn scan_claude_summaries_cached(
                     if dir_project_name.is_none() {
                         dir_project_name = Some(summary.project_name.clone());
                     }
-                    if project_filter.is_some_and(|name| summary.project_name != name)
+                    if project_filter
+                        .is_some_and(|name| !project_name_matches(&summary.project_name, name))
                         || !is_valid_session_summary(&summary)
                     {
                         diagnostics.files_skipped += 1;
@@ -1442,7 +1454,8 @@ fn scan_claude_summaries_cached(
                             });
                         }
                     }
-                    if project_filter.is_some_and(|name| summary.project_name != name)
+                    if project_filter
+                        .is_some_and(|name| !project_name_matches(&summary.project_name, name))
                         || !is_valid_session_summary(&summary)
                     {
                         diagnostics.files_skipped += 1;
@@ -1546,7 +1559,9 @@ fn scan_codex_summaries_cached(
                 &candidate.content_fingerprint,
             ) {
                 diagnostics.cache_hits += 1;
-                if project_filter.is_some_and(|name| summary.project_name != name) {
+                if project_filter
+                    .is_some_and(|name| !project_name_matches(&summary.project_name, name))
+                {
                     diagnostics.files_skipped += 1;
                 } else if is_valid_session_summary(&summary) {
                     summaries.push(summary);
@@ -1595,7 +1610,9 @@ fn scan_codex_summaries_cached(
                         entry: cache_entry_from_candidate(&candidate, &summary),
                     });
                 }
-                if project_filter.is_some_and(|name| summary.project_name != name) {
+                if project_filter
+                    .is_some_and(|name| !project_name_matches(&summary.project_name, name))
+                {
                     diagnostics.files_skipped += 1;
                 } else if is_valid_session_summary(&summary) {
                     summaries.push(summary);
@@ -1742,7 +1759,7 @@ fn scan_omp_summaries_cached(
             }
         };
 
-        if project_filter.is_some_and(|name| summary.project_name != name) {
+        if project_filter.is_some_and(|name| !project_name_matches(&summary.project_name, name)) {
             diagnostics.files_skipped += 1;
         } else if is_valid_session_summary(&summary) {
             summaries.push(summary);
@@ -1810,7 +1827,7 @@ fn scan_agy_summaries(
 
     for db in db_rows {
         seen_ids.insert(db.conversation_id.clone());
-        if project_filter.is_some_and(|name| db.project_name != name) {
+        if project_filter.is_some_and(|name| !project_name_matches(&db.project_name, name)) {
             diagnostics.files_skipped += 1;
             continue;
         }
@@ -1925,7 +1942,8 @@ fn scan_agy_summaries(
                         }
                         let summary =
                             SessionSummary::from_agy_session(&outcome.value, show_path, None);
-                        if project_filter.is_some_and(|name| summary.project_name != name)
+                        if project_filter
+                            .is_some_and(|name| !project_name_matches(&summary.project_name, name))
                             || !is_valid_session_summary(&summary)
                         {
                             diagnostics.files_skipped += 1;
@@ -3775,6 +3793,12 @@ fn get_project_description(project_path: &Path, max_chars: usize) -> Option<Stri
 }
 
 /// Extract recent meaningful user messages from a session
+/// Claude Code's post-compaction recap is injected as a user message. It is kept for
+/// search, but as a "recent message" it hides what the user actually asked.
+fn is_compaction_recap(text: &str) -> bool {
+    text.starts_with("This session is being continued from a previous conversation")
+}
+
 fn extract_recent_user_messages(
     session: &ConversationSession,
     count: usize,
@@ -3795,7 +3819,7 @@ fn extract_recent_user_messages(
             if let Some(text) = ConversationSession::extract_user_text(msg) {
                 let text = text.replace('\n', " ");
                 let text = text.trim().to_string();
-                if text.chars().count() >= min_chars {
+                if text.chars().count() >= min_chars && !is_compaction_recap(&text) {
                     messages.push(truncate_chars(&text, 100));
                 }
             }
@@ -4153,7 +4177,12 @@ pub fn handle_session_show(
     // --around always uses full content so its keyword matching stays consistent with
     // `search` (which indexes full content); otherwise simplification (code-block removal
     // + 500-char truncation) would drop keywords that search matched, misplacing the anchor.
-    let messages = collect_display_messages_for_summary(session, json || full || around.is_some());
+    let mode = if around.is_some() {
+        ContentMode::Search
+    } else {
+        ContentMode::from_full(json || full)
+    };
+    let mut messages = collect_display_messages_for_summary_mode(session, mode);
 
     if messages.is_empty() {
         if json {
@@ -4162,7 +4191,7 @@ pub fn handle_session_show(
                     "source": session.source,
                     "session_id": session.session_id,
                     "project": session.project_name,
-                    "title": session.title,
+                    "title": session.display_title(JSON_TITLE_CHARS),
                     "visibility": visibility_label(session, &visibility),
                     "message_count": 0,
                     "messages": []
@@ -4191,7 +4220,7 @@ pub fn handle_session_show(
                             "source": session.source,
                             "session_id": session.session_id,
                             "project": session.project_name,
-                            "title": session.title,
+                            "title": session.display_title(JSON_TITLE_CHARS),
                             "visibility": visibility_label(session, &visibility),
                             "message_count": session.message_count,
                             "showing": format!("around:\"{}\":{}:not-found", keyword, num),
@@ -4209,6 +4238,12 @@ pub fn handle_session_show(
     } else {
         None
     };
+
+    if let Some(keyword) = around {
+        if let Some((pos, true)) = locate_around_anchor(&messages, keyword) {
+            annotate_tool_output_anchor(&mut messages[pos], keyword);
+        }
+    }
 
     let (start, end, showing) = if let (Some(keyword), Some((s, e))) = (around, around_range) {
         (s, e, format!("around:\"{}\":{}", keyword, num))
@@ -4241,7 +4276,7 @@ pub fn handle_session_show(
                 "source": session.source,
                 "session_id": session.session_id,
                 "project": session.project_name,
-                "title": session.title,
+                "title": session.display_title(JSON_TITLE_CHARS),
                 "visibility": visibility_label(session, &visibility),
                 "message_count": session.message_count,
                 "showing": showing,
@@ -4300,62 +4335,36 @@ pub fn handle_session_show(
     Ok(())
 }
 
-// ============================================================================
-// Search functionality
-// ============================================================================
-
-#[derive(Debug, Clone, serde::Serialize)]
-struct SearchMatch {
-    role: String,
-    snippet: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
-enum MatchMode {
-    #[default]
-    And, // 0 — sorted first
-    Or, // 1 — sorted after AND
-}
-
-#[derive(Debug, Clone)]
-struct SessionSearchResult {
-    summary: SessionSummary,
-    matches: Vec<SearchMatch>,
-    score: f64,
-    match_mode: MatchMode,
-    /// Smallest extra gap (in chars) between the keywords within a single message.
-    /// `Some(0)` means the keywords appear adjacent ("AB" for a query of "A B").
-    /// `None` for OR results, where not every keyword is present.
-    best_gap: Option<usize>,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-struct MemoryMatch {
-    snippet: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-struct MemorySearchResult {
-    project: String,
-    file: String,
-    matches: Vec<MemoryMatch>,
-    #[serde(skip)]
-    match_mode: MatchMode,
-}
-
-#[derive(Debug, Clone)]
-struct MemorySearchRoot {
-    project: String,
-    dir_path: PathBuf,
-    source: String,
-}
-
 /// A processed message ready for display
 struct DisplayMessage {
     index: usize,
     role: String,
     timestamp: Option<String>,
     content: String,
+    /// Raw text of the tool results produced during this (assistant) turn. Only filled in
+    /// [`ContentMode::Search`]; never printed, only matched against.
+    tool_output: Option<String>,
+}
+
+/// How much of each message to materialize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContentMode {
+    /// Simplified text for terminal reading (code blocks folded, long text truncated).
+    Compact,
+    /// Full text plus tool inputs (commands, paths), for JSON and drill-down.
+    Full,
+    /// `Full` plus hidden tool outputs, for keyword search and `--around` anchoring.
+    Search,
+}
+
+impl ContentMode {
+    fn from_full(full_content: bool) -> Self {
+        if full_content {
+            Self::Full
+        } else {
+            Self::Compact
+        }
+    }
 }
 
 /// Compute the display range for `--around`: `num` messages before/after the first message
@@ -4366,26 +4375,55 @@ fn find_around_range(
     keyword: &str,
     num: usize,
 ) -> Option<(usize, usize)> {
-    let keyword_lower = keyword.to_lowercase();
-    let pos = messages
-        .iter()
-        .position(|m| m.content.to_lowercase().contains(&keyword_lower))?;
+    let pos = locate_around_anchor(messages, keyword)?.0;
     let total = messages.len();
     Some((pos.saturating_sub(num), (pos + num + 1).min(total)))
+}
+
+/// First message containing `keyword` (case-insensitive). Message text wins; when the
+/// keyword only appears in a turn's tool output (search can match there too), the turn
+/// is returned with `true` so the caller can surface the output snippet.
+fn locate_around_anchor(messages: &[DisplayMessage], keyword: &str) -> Option<(usize, bool)> {
+    let keyword_lower = keyword.to_lowercase();
+    if let Some(pos) = messages
+        .iter()
+        .position(|m| m.content.to_lowercase().contains(&keyword_lower))
+    {
+        return Some((pos, false));
+    }
+    messages
+        .iter()
+        .position(|m| {
+            m.tool_output
+                .as_deref()
+                .is_some_and(|o| o.to_lowercase().contains(&keyword_lower))
+        })
+        .map(|pos| (pos, true))
+}
+
+/// Append the tool-output excerpt around `keyword` to the anchor message so a drill-down
+/// that was anchored on tool output shows why.
+fn annotate_tool_output_anchor(message: &mut DisplayMessage, keyword: &str) {
+    let Some(output) = message.tool_output.as_deref() else {
+        return;
+    };
+    let snippet = extract_match_snippet(output, &keyword.to_lowercase(), 300);
+    message
+        .content
+        .push_str(&format!("\n[Tool output] {}", snippet));
 }
 
 /// Collect displayable messages from a conversation.
 /// Merges all assistant entries between two user messages into a single reply,
 /// with tool calls summarized in one line.
 /// When `full_content` is true, uses full text extraction (no truncation/code simplification).
-fn collect_display_messages(conv: &ConversationSession, full_content: bool) -> Vec<DisplayMessage> {
+fn collect_display_messages(conv: &ConversationSession, mode: ContentMode) -> Vec<DisplayMessage> {
+    let full_content = mode != ContentMode::Compact;
     let mut messages = Vec::new();
     let mut index = 0;
 
     // Accumulator for current assistant turn
-    let mut assistant_texts: Vec<String> = Vec::new();
-    let mut assistant_tools: Vec<(String, Option<String>)> = Vec::new();
-    let mut assistant_ts: Option<String> = None;
+    let mut turn = AssistantTurn::default();
 
     for entry in &conv.entries {
         match entry.entry_type.as_str() {
@@ -4394,6 +4432,15 @@ fn collect_display_messages(conv: &ConversationSession, full_content: bool) -> V
         }
 
         if ConversationSession::is_tool_result_entry(entry) {
+            if mode == ContentMode::Search {
+                if let Some(output) = entry
+                    .message
+                    .as_ref()
+                    .and_then(ConversationSession::tool_result_search_text)
+                {
+                    turn.outputs.push(output);
+                }
+            }
             continue;
         }
 
@@ -4401,13 +4448,7 @@ fn collect_display_messages(conv: &ConversationSession, full_content: bool) -> V
 
         if is_user {
             // Flush accumulated assistant turn
-            flush_assistant_turn(
-                &mut messages,
-                &mut index,
-                &mut assistant_texts,
-                &mut assistant_tools,
-                &mut assistant_ts,
-            );
+            flush_assistant_turn(&mut messages, &mut index, &mut turn);
 
             // Emit user message
             if let Some(msg) = entry.message.as_ref() {
@@ -4423,19 +4464,32 @@ fn collect_display_messages(conv: &ConversationSession, full_content: bool) -> V
                         role: "user".to_string(),
                         timestamp: entry.timestamp.clone(),
                         content: text,
+                        tool_output: None,
                     });
                 }
             }
         } else {
             // Assistant entry: accumulate
-            if assistant_ts.is_none() {
-                assistant_ts = entry.timestamp.clone();
+            if turn.timestamp.is_none() {
+                turn.timestamp = entry.timestamp.clone();
             }
 
             if let Some(msg) = entry.message.as_ref() {
                 // Single-pass: try_extract_tool_info returns Some for tool-only messages
                 if let Some(tools) = ConversationSession::try_extract_tool_info(msg) {
-                    assistant_tools.extend(tools);
+                    if full_content {
+                        // Keep the commands/paths themselves so search and drill-down
+                        // can find "how did we run X last time".
+                        if let Some(blocks) = msg.get("content").and_then(|c| c.as_array()) {
+                            turn.texts.extend(
+                                blocks
+                                    .iter()
+                                    .filter_map(ConversationSession::tool_use_search_text),
+                            );
+                        }
+                    } else {
+                        turn.tools.extend(tools);
+                    }
                 } else {
                     let text = if full_content {
                         ConversationSession::extract_display_content_full(msg, false)
@@ -4443,7 +4497,7 @@ fn collect_display_messages(conv: &ConversationSession, full_content: bool) -> V
                         ConversationSession::extract_display_content(msg, false)
                     };
                     if let Some(text) = text {
-                        assistant_texts.push(text);
+                        turn.texts.push(text);
                     }
                 }
             }
@@ -4451,21 +4505,32 @@ fn collect_display_messages(conv: &ConversationSession, full_content: bool) -> V
     }
 
     // Flush remaining assistant turn
-    flush_assistant_turn(
-        &mut messages,
-        &mut index,
-        &mut assistant_texts,
-        &mut assistant_tools,
-        &mut assistant_ts,
-    );
+    flush_assistant_turn(&mut messages, &mut index, &mut turn);
 
     messages
+}
+
+/// Assistant output accumulated between two user messages.
+#[derive(Default)]
+struct AssistantTurn {
+    texts: Vec<String>,
+    tools: Vec<(String, Option<String>)>,
+    outputs: Vec<String>,
+    timestamp: Option<String>,
 }
 
 fn collect_display_messages_for_summary(
     session: &SessionSummary,
     full_content: bool,
 ) -> Vec<DisplayMessage> {
+    collect_display_messages_for_summary_mode(session, ContentMode::from_full(full_content))
+}
+
+fn collect_display_messages_for_summary_mode(
+    session: &SessionSummary,
+    mode: ContentMode,
+) -> Vec<DisplayMessage> {
+    let full_content = mode != ContentMode::Compact;
     if session.source == "codex" {
         let Ok(conv) = CodexSession::from_file(&session.file_path) else {
             return Vec::new();
@@ -4479,6 +4544,7 @@ fn collect_display_messages_for_summary(
                 role: message.role,
                 timestamp: message.timestamp,
                 content: message.content,
+                tool_output: None,
             })
             .collect();
     }
@@ -4496,6 +4562,7 @@ fn collect_display_messages_for_summary(
                 role: message.role,
                 timestamp: message.timestamp,
                 content: message.content,
+                tool_output: None,
             })
             .collect();
     }
@@ -4517,12 +4584,13 @@ fn collect_display_messages_for_summary(
                 role: message.role,
                 timestamp: message.timestamp,
                 content: message.content,
+                tool_output: None,
             })
             .collect();
     }
 
     ConversationSession::from_file(&session.file_path)
-        .map(|conv| collect_display_messages(&conv, full_content))
+        .map(|conv| collect_display_messages(&conv, mode))
         .unwrap_or_default()
 }
 
@@ -4604,25 +4672,24 @@ fn extract_recent_messages_for_summary(
 fn flush_assistant_turn(
     messages: &mut Vec<DisplayMessage>,
     index: &mut usize,
-    texts: &mut Vec<String>,
-    tools: &mut Vec<(String, Option<String>)>,
-    ts: &mut Option<String>,
+    turn: &mut AssistantTurn,
 ) {
-    if texts.is_empty() && tools.is_empty() {
+    if turn.texts.is_empty() && turn.tools.is_empty() && turn.outputs.is_empty() {
         return;
     }
-    let mut parts = Vec::new();
-    parts.append(texts);
-    if !tools.is_empty() {
-        parts.push(format_tool_summary(tools));
-        tools.clear();
+    let mut parts = std::mem::take(&mut turn.texts);
+    if !turn.tools.is_empty() {
+        parts.push(format_tool_summary(&turn.tools));
+        turn.tools.clear();
     }
+    let outputs = std::mem::take(&mut turn.outputs);
     *index += 1;
     messages.push(DisplayMessage {
         index: *index,
         role: "assistant".to_string(),
-        timestamp: ts.take(),
+        timestamp: turn.timestamp.take(),
         content: parts.join("\n"),
+        tool_output: (!outputs.is_empty()).then(|| outputs.join("\n")),
     });
 }
 
@@ -4734,674 +4801,9 @@ fn format_compact_relative_time(timestamp: &str) -> String {
     }
 }
 
-/// Search memory files (*.md) in project memory directories
-fn search_memory_files(
-    roots: &[MemorySearchRoot],
-    keywords: &[&str],
-    context_chars: usize,
-) -> Vec<MemorySearchResult> {
-    let keywords_lower: Vec<String> = keywords.iter().map(|k| k.to_lowercase()).collect();
-    let multi_keyword = keywords_lower.len() > 1;
-    let mut results = Vec::new();
-
-    for root in roots {
-        if validate_directory_root(&root.dir_path).is_err() {
-            continue;
-        }
-        let memory_relative = Path::new(memory_dir_name_for_source(&root.source));
-        let Ok(memory_dir) = safe_join_within_root(&root.dir_path, memory_relative) else {
-            continue;
-        };
-        let Ok(metadata) = fs::symlink_metadata(&memory_dir) else {
-            continue;
-        };
-        if metadata.file_type().is_symlink()
-            || !metadata.is_dir()
-            || validate_directory_candidate(&root.dir_path, &memory_dir).is_err()
-        {
-            continue;
-        }
-
-        let Ok(entries) = fs::read_dir(&memory_dir) else {
-            continue;
-        };
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if metadata.file_type().is_symlink()
-                || !metadata.is_file()
-                || validate_regular_candidate(&memory_dir, &path).is_err()
-            {
-                continue;
-            }
-
-            let Ok(content) = fs::read_to_string(&path) else {
-                continue;
-            };
-
-            let file_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown");
-
-            let mut and_matches = Vec::new();
-            let mut or_matches = Vec::new();
-
-            for line in content.lines() {
-                let line_lower = line.to_lowercase();
-                let matched: Vec<&String> = keywords_lower
-                    .iter()
-                    .filter(|kw| line_lower.contains(kw.as_str()))
-                    .collect();
-
-                if matched.is_empty() {
-                    continue;
-                }
-
-                let snippet = extract_match_snippet(line, matched[0], context_chars);
-                let m = MemoryMatch { snippet };
-
-                if matched.len() == keywords_lower.len() {
-                    and_matches.push(m);
-                } else if multi_keyword {
-                    or_matches.push(m);
-                }
-            }
-
-            let file_label = format!("{}/{}", memory_dir_name_for_source(&root.source), file_name);
-
-            if !and_matches.is_empty() {
-                results.push(MemorySearchResult {
-                    project: root.project.clone(),
-                    file: file_label.clone(),
-                    matches: and_matches,
-                    match_mode: MatchMode::And,
-                });
-            }
-            if !or_matches.is_empty() {
-                results.push(MemorySearchResult {
-                    project: root.project.clone(),
-                    file: file_label,
-                    matches: or_matches,
-                    match_mode: MatchMode::Or,
-                });
-            }
-        }
-    }
-
-    // Sort: AND first
-    results.sort_by(|a, b| a.match_mode.cmp(&b.match_mode));
-
-    results
-}
-
-fn memory_search_roots_from_sessions(sessions: &[SessionSummary]) -> Vec<MemorySearchRoot> {
-    let mut seen = std::collections::HashSet::new();
-    let mut roots = Vec::new();
-
-    for session in sessions {
-        if session.project_dir.as_os_str().is_empty() {
-            continue;
-        }
-
-        let key = (
-            session.source.clone(),
-            session.project_name.clone(),
-            session.project_dir.clone(),
-        );
-        if !seen.insert(key) {
-            continue;
-        }
-
-        roots.push(MemorySearchRoot {
-            project: session.project_name.clone(),
-            dir_path: session.project_dir.clone(),
-            source: session.source.clone(),
-        });
-    }
-
-    roots
-}
-
-/// Upper bound on matches collected per session, also the normalizer for match counts.
-const MAX_MATCHES_PER_SESSION: usize = 20;
-
-/// Split raw CLI keywords on Unicode whitespace so `search "A B"` and `search A B`
-/// behave identically. With `phrase`, the whole query stays a single keyword.
-fn normalize_keywords(raw: &[&str], phrase: bool) -> Vec<String> {
-    if phrase {
-        let joined = raw.join(" ").trim().to_string();
-        return if joined.is_empty() {
-            Vec::new()
-        } else {
-            vec![joined]
-        };
-    }
-
-    raw.iter()
-        .flat_map(|k| k.split_whitespace())
-        .map(|k| k.to_string())
-        .collect()
-}
-
-/// Smallest window covering every keyword, expressed as the extra chars between them
-/// (`gap`) plus the window start. `gap == 0` means the keywords are adjacent.
-/// Returns `None` when any keyword is absent.
-///
-/// Overlapping keywords saturate to `gap == 0`, which matches the intent — they are
-/// as close as text can get.
-fn min_cover_gap(haystack: &[char], keywords: &[Vec<char>]) -> Option<(usize, usize)> {
-    const MAX_POSITIONS_PER_KEYWORD: usize = 64;
-
-    if keywords.is_empty() {
-        return None;
-    }
-
-    // (char position, keyword index), capped per keyword to bound the scan.
-    let mut occurrences: Vec<(usize, usize)> = Vec::new();
-    for (idx, keyword) in keywords.iter().enumerate() {
-        let mut found = 0;
-        let mut from = 0;
-        while found < MAX_POSITIONS_PER_KEYWORD {
-            let Some(rel) = find_char_pos(&haystack[from..], keyword) else {
-                break;
-            };
-            let pos = from + rel;
-            occurrences.push((pos, idx));
-            found += 1;
-            from = pos + 1;
-        }
-        if found == 0 {
-            return None;
-        }
-    }
-    occurrences.sort_unstable();
-
-    let total_len: usize = keywords.iter().map(|k| k.len()).sum();
-    let needed = keywords.len();
-    let mut counts = vec![0usize; needed];
-    let mut covered = 0;
-    let mut best: Option<(usize, usize)> = None;
-    let mut left = 0;
-
-    for right in 0..occurrences.len() {
-        let (_, right_idx) = occurrences[right];
-        counts[right_idx] += 1;
-        if counts[right_idx] == 1 {
-            covered += 1;
-        }
-
-        while covered == needed {
-            let start = occurrences[left].0;
-            let end = occurrences[right].0 + keywords[right_idx].len();
-            let gap = end.saturating_sub(start).saturating_sub(total_len);
-            if best.is_none_or(|(best_gap, _)| gap < best_gap) {
-                best = Some((gap, start));
-            }
-
-            let (_, left_idx) = occurrences[left];
-            counts[left_idx] -= 1;
-            if counts[left_idx] == 0 {
-                covered -= 1;
-            }
-            left += 1;
-        }
-    }
-
-    best
-}
-
-/// Keyword proximity in `[0, 1]`: adjacent keywords score 1.0, distant ones decay.
-fn proximity_score(best_gap: Option<usize>) -> f64 {
-    match best_gap {
-        Some(gap) => 1.0 / (1.0 + gap as f64),
-        None => 0.0,
-    }
-}
-
-/// Blend recency, match volume and keyword proximity into one comparable score.
-/// Every term is normalized to `[0, 1]` so the weights actually mean something.
-fn relevance_score(recency_score: f64, match_count: usize, best_gap: Option<usize>) -> f64 {
-    let match_norm =
-        ((match_count as f64).ln_1p() / (MAX_MATCHES_PER_SESSION as f64).ln_1p()).min(1.0);
-    recency_score * 0.45 + match_norm * 0.25 + proximity_score(best_gap) * 0.30
-}
-
-/// Search sessions across projects (both user and assistant messages).
-/// With multiple keywords, collects AND matches (all keywords present)
-/// and OR matches (any keyword present), sorted with AND results first.
-fn search_sessions_full(
-    sessions: &[SessionSummary],
-    keywords: &[&str],
-    context_chars: usize,
-    user_only: bool,
-) -> Vec<SessionSearchResult> {
-    search_sessions_full_with_agy_db(sessions, keywords, context_chars, user_only, false, None)
-}
-
-fn search_sessions_full_with_agy_db(
-    sessions: &[SessionSummary],
-    keywords: &[&str],
-    context_chars: usize,
-    user_only: bool,
-    phrase: bool,
-    agy_db_path: Option<&Path>,
-) -> Vec<SessionSearchResult> {
-    let keywords_lower: Vec<String> = keywords.iter().map(|k| k.to_lowercase()).collect();
-    let keywords_chars: Vec<Vec<char>> = keywords_lower
-        .iter()
-        .map(|k| k.chars().collect::<Vec<char>>())
-        .collect();
-    let multi_keyword = keywords_lower.len() > 1;
-    let agy_prefilter = agy_db_path.and_then(|db| {
-        sessions
-            .iter()
-            .any(|s| s.source == "agy")
-            .then(|| fts_prefilter_candidates(db, keywords, user_only, phrase))
-            .flatten()
-    });
-    let mut results = Vec::new();
-
-    for session in sessions {
-        if session.source == "agy" {
-            if let Some(ref prefilter) = agy_prefilter {
-                if !prefilter.should_scan_session(&session.session_id, &session.file_path) {
-                    continue;
-                }
-            }
-        }
-        let mut and_matches = Vec::new();
-        let mut or_matches = Vec::new();
-        let mut best_gap: Option<usize> = None;
-
-        for message in collect_display_messages_for_summary(session, true) {
-            if and_matches.len() + or_matches.len() >= MAX_MATCHES_PER_SESSION {
-                break;
-            }
-
-            if user_only && message.role != "user" {
-                continue;
-            }
-
-            // Cheap byte-level pre-filter; char work only happens on a hit.
-            let text_lower = message.content.to_lowercase();
-            let matched_idx: Vec<usize> = keywords_lower
-                .iter()
-                .enumerate()
-                .filter(|(_, kw)| text_lower.contains(kw.as_str()))
-                .map(|(idx, _)| idx)
-                .collect();
-
-            if matched_idx.is_empty() {
-                continue;
-            }
-
-            let lower_chars: Vec<char> = text_lower.chars().collect();
-            let is_and = matched_idx.len() == keywords_lower.len();
-
-            if is_and {
-                // Center the snippet on the tightest window covering every keyword.
-                let (gap, start) = min_cover_gap(&lower_chars, &keywords_chars).unwrap_or((0, 0));
-                best_gap = Some(best_gap.map_or(gap, |current| current.min(gap)));
-                and_matches.push(SearchMatch {
-                    role: message.role,
-                    snippet: extract_snippet_at(&message.content, start, context_chars),
-                });
-            } else if multi_keyword {
-                let first = matched_idx[0];
-                let pos = find_char_pos(&lower_chars, &keywords_chars[first]).unwrap_or(0);
-                or_matches.push(SearchMatch {
-                    role: message.role,
-                    snippet: extract_snippet_at(&message.content, pos, context_chars),
-                });
-            }
-        }
-
-        let recency_score = calculate_recency_score(session.last_activity.as_deref());
-
-        // Emit AND result if any AND matches
-        if !and_matches.is_empty() {
-            results.push(SessionSearchResult {
-                summary: session.clone(),
-                score: relevance_score(recency_score, and_matches.len(), best_gap),
-                matches: and_matches,
-                match_mode: MatchMode::And,
-                best_gap,
-            });
-        }
-
-        // Emit OR result for partial matches (only with multi-keyword queries)
-        if !or_matches.is_empty() {
-            results.push(SessionSearchResult {
-                summary: session.clone(),
-                score: relevance_score(recency_score, or_matches.len(), None),
-                matches: or_matches,
-                match_mode: MatchMode::Or,
-                best_gap: None,
-            });
-        }
-    }
-
-    // Sort: AND first, then by score within each group
-    results.sort_by(|a, b| {
-        a.match_mode.cmp(&b.match_mode).then_with(|| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-    });
-
-    results
-}
-
-/// Handle `ccs session search` command
-#[allow(clippy::too_many_arguments)]
-pub fn handle_session_search(
-    keywords: &[&str],
-    project_filter: Option<&str>,
-    since: Option<&str>,
-    context_chars: usize,
-    limit: usize,
-    user_only: bool,
-    json_output: bool,
-    active_only: bool,
-    source: SessionSourceFilter,
-    phrase: bool,
-) -> Result<()> {
-    // Split on whitespace so a quoted "A B" behaves like two AND-matched keywords.
-    let normalized = normalize_keywords(keywords, phrase);
-    if normalized.is_empty() {
-        anyhow::bail!("Search requires at least one keyword");
-    }
-    let keywords: Vec<&str> = normalized.iter().map(|k| k.as_str()).collect();
-    let keywords = keywords.as_slice();
-    let query_display = keywords.join(" ");
-
-    // 1. Parse time filter
-    let cutoff = if let Some(since_str) = since {
-        Some(parse_duration_filter(since_str)?)
-    } else {
-        None
-    };
-
-    // 2. Scan sessions and derive project memory roots from the selected source.
-    let SessionScanResult {
-        summaries: mut all_sessions,
-        mut diagnostics,
-        visibility,
-        ..
-    } = scan_all_session_summaries_with_report_mode(
-        project_filter,
-        source,
-        MaintenanceScanMode::ObserveOnly,
-    )?;
-    if !json_output {
-        emit_scan_warning(&diagnostics);
-    }
-    all_sessions = assemble_query_summaries(
-        all_sessions,
-        &visibility,
-        source,
-        project_filter,
-        true,
-        !active_only,
-        active_only,
-    )?;
-    let search_started = Instant::now();
-    let memory_roots = memory_search_roots_from_sessions(&all_sessions);
-    if all_sessions.is_empty() && memory_roots.is_empty() {
-        diagnostics.search_load_ms = elapsed_millis(search_started);
-        if json_output {
-            let payload = attach_scan_diagnostics(
-                serde_json::json!({
-                    "query": query_display,
-                    "total_matches": 0,
-                    "memory_results": [],
-                    "session_results": [],
-                }),
-                &diagnostics,
-            );
-            println!("{}", serde_json::to_string(&payload)?);
-        } else {
-            println!("[0 results | query: \"{}\"]", query_display);
-        }
-        return Ok(());
-    }
-
-    // 3. Search memory files (no time filter - memory is persistent knowledge)
-    let memory_results = search_memory_files(&memory_roots, keywords, context_chars);
-
-    // 4. Apply time filter.
-    if let Some(ref cutoff_dt) = cutoff {
-        all_sessions.retain(|session| {
-            if let Some(ref ts) = session.last_activity {
-                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
-                    return dt.with_timezone(&chrono::Utc) >= *cutoff_dt;
-                }
-            }
-            false
-        });
-    }
-
-    // 5. Search sessions (using agy FTS5 index to pre-filter indexed agy sessions)
-    let agy_db = agy_home_dir().ok().map(|root| agy_db_path(&root));
-    let session_results = search_sessions_full_with_agy_db(
-        &all_sessions,
-        keywords,
-        context_chars,
-        user_only,
-        phrase,
-        agy_db.as_deref(),
-    );
-    diagnostics.search_load_ms = elapsed_millis(search_started);
-
-    // 6. Count totals
-    let memory_match_count: usize = memory_results.iter().map(|r| r.matches.len()).sum();
-    let session_match_count: usize = session_results.iter().map(|r| r.matches.len()).sum();
-    let total_matches = memory_match_count + session_match_count;
-
-    // 7. Output
-    if json_output {
-        let session_json: Vec<serde_json::Value> = session_results
-            .iter()
-            .map(|r| {
-                serde_json::json!({
-                    "session_id": r.summary.session_id,
-                    "source": r.summary.source,
-                    "project": r.summary.project_name,
-                    "title": r.summary.title,
-                    "visibility": visibility_label(&r.summary, &visibility),
-                    "last_activity": r.summary.last_activity,
-                    "message_count": r.summary.message_count,
-                    "match_mode": if r.match_mode == MatchMode::And { "and" } else { "or" },
-                    "proximity": proximity_score(r.best_gap),
-                    "keyword_gap": r.best_gap,
-                    "matches": r.matches,
-                })
-            })
-            .collect();
-
-        let payload = attach_scan_diagnostics(
-            serde_json::json!({
-                "query": query_display,
-                "total_matches": total_matches,
-                "memory_results": memory_results,
-                "session_results": session_json,
-            }),
-            &diagnostics,
-        );
-        println!("{}", serde_json::to_string(&payload)?);
-        return Ok(());
-    }
-
-    // Text output
-    let is_tty = atty::is(atty::Stream::Stdout);
-
-    if total_matches == 0 {
-        println!("[0 results | query: \"{}\"]", query_display);
-        return Ok(());
-    }
-
-    // Header
-    if memory_match_count > 0 && session_match_count > 0 {
-        println!(
-            "[{} matches: {} in memory, {} in {} sessions | query: \"{}\"]",
-            total_matches,
-            memory_match_count,
-            session_match_count,
-            session_results.len(),
-            query_display
-        );
-    } else if memory_match_count > 0 {
-        println!(
-            "[{} matches in memory | query: \"{}\"]",
-            memory_match_count, query_display
-        );
-    } else {
-        println!(
-            "[{} matches in {} sessions | query: \"{}\"]",
-            session_match_count,
-            session_results.len(),
-            query_display
-        );
-    }
-    println!();
-
-    let mut shown = 0;
-
-    let multi_keyword = keywords.len() > 1;
-
-    // Memory results first
-    if !memory_results.is_empty() {
-        if is_tty {
-            println!("{}", "=== Memory ===".cyan().bold());
-        } else {
-            println!("=== Memory ===");
-        }
-        let mut prev_mode: Option<&MatchMode> = None;
-        for result in &memory_results {
-            if shown >= limit {
-                break;
-            }
-            if multi_keyword && prev_mode != Some(&result.match_mode) {
-                let label = match result.match_mode {
-                    MatchMode::And => format!("[AND] all of: {}", query_display),
-                    MatchMode::Or => format!("[OR] any of: {}", query_display),
-                };
-                if is_tty {
-                    println!("{}", label.yellow());
-                } else {
-                    println!("{}", label);
-                }
-                prev_mode = Some(&result.match_mode);
-            }
-            let header = format!("--- {} | {} ---", result.project, result.file);
-            if is_tty {
-                println!("{}", header.dimmed());
-            } else {
-                println!("{}", header);
-            }
-            for m in &result.matches {
-                if shown >= limit {
-                    break;
-                }
-                println!("  {}", m.snippet);
-                shown += 1;
-            }
-            println!();
-        }
-    }
-
-    // Session results
-    if !session_results.is_empty() && shown < limit {
-        if !memory_results.is_empty() {
-            if is_tty {
-                println!("{}", "=== Sessions ===".cyan().bold());
-            } else {
-                println!("=== Sessions ===");
-            }
-        }
-        let mut prev_mode: Option<&MatchMode> = None;
-        for result in &session_results {
-            if shown >= limit {
-                break;
-            }
-            if multi_keyword && prev_mode != Some(&result.match_mode) {
-                let label = match result.match_mode {
-                    MatchMode::And => format!("[AND] all of: {}", query_display),
-                    MatchMode::Or => format!("[OR] any of: {}", query_display),
-                };
-                if is_tty {
-                    println!("{}", label.yellow());
-                } else {
-                    println!("{}", label);
-                }
-                prev_mode = Some(&result.match_mode);
-            }
-            let time_str = result
-                .summary
-                .last_activity
-                .as_ref()
-                .map(|t| format_compact_relative_time(t))
-                .unwrap_or_else(|| "?".to_string());
-
-            let marker = visibility_prefix(&result.summary, &visibility);
-            let mut marker_prefix = if marker.is_empty() {
-                String::new()
-            } else {
-                format!("{} ", marker)
-            };
-            // Flag sessions where the keywords sit right next to each other.
-            if multi_keyword && result.best_gap == Some(0) {
-                marker_prefix.push_str("⚡ ");
-            }
-            let header = format!(
-                "--- {}[{}] {} | {} | {} | {} | {} msgs ---",
-                marker_prefix,
-                source_label(&result.summary.source),
-                result.summary.session_id,
-                result.summary.project_name,
-                result.summary.display_title(40),
-                time_str,
-                result.summary.message_count,
-            );
-
-            if is_tty {
-                println!("{}", header.dimmed());
-            } else {
-                println!("{}", header);
-            }
-
-            for m in &result.matches {
-                if shown >= limit {
-                    break;
-                }
-                let role_tag = if m.role == "user" { "U" } else { "A" };
-                println!("  [{}] {}", role_tag, m.snippet);
-                shown += 1;
-            }
-            println!();
-        }
-    }
-
-    // Footer
-    if total_matches > limit {
-        println!(
-            "[showing {} of {} matches | use -n {} to see more]",
-            shown.min(limit),
-            total_matches,
-            total_matches
-        );
-    }
-
-    Ok(())
-}
+/// Titles fall back to the first user message, which can be tens of KB; JSON output
+/// caps them so one session cannot flood an agent's context.
+const JSON_TITLE_CHARS: usize = 120;
 
 #[derive(Debug, Clone)]
 struct ResolvedMaintenanceSession {
@@ -6514,6 +5916,7 @@ mod tests {
             role: "assistant".to_string(),
             timestamp: None,
             content: content.to_string(),
+            tool_output: None,
         }
     }
 
@@ -7175,6 +6578,205 @@ mod tests {
             fresh_scattered > stale_adjacent,
             "fresh {fresh_scattered} should beat stale {stale_adjacent}"
         );
+    }
+
+    fn write_claude_session(dir: &Path, session_id: &str, lines: &[&str]) -> SessionSummary {
+        let path = dir.join(format!("{session_id}.jsonl"));
+        fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let mut summary = make_test_summary(session_id, "proj", SessionSource::Claude);
+        summary.file_path = path;
+        summary
+    }
+
+    const BASH_TURN: [&str; 3] = [
+        r#"{"type":"user","timestamp":"2026-08-02T00:00:00Z","message":{"role":"user","content":"deploy it to production"}}"#,
+        r#"{"type":"assistant","timestamp":"2026-08-02T00:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"python3 release.py push --all"}}]}}"#,
+        r#"{"type":"user","timestamp":"2026-08-02T00:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"fatal: bak-855 checksum mismatch"}]}}"#,
+    ];
+
+    #[test]
+    fn search_mode_keeps_tool_inputs_visible_and_outputs_hidden() {
+        let temp = tempfile::tempdir().unwrap();
+        let summary = write_claude_session(temp.path(), "s1", &BASH_TURN);
+
+        let full = collect_display_messages_for_summary_mode(&summary, ContentMode::Full);
+        assert_eq!(full.len(), 2);
+        assert!(full[1]
+            .content
+            .contains("[Bash] python3 release.py push --all"));
+        assert!(full[1].tool_output.is_none());
+
+        let search = collect_display_messages_for_summary_mode(&summary, ContentMode::Search);
+        assert_eq!(search[1].content, full[1].content);
+        assert!(search[1]
+            .tool_output
+            .as_deref()
+            .is_some_and(|o| o.contains("bak-855")));
+
+        // Compact (terminal) view still folds tools into one summary line.
+        let compact = collect_display_messages_for_summary_mode(&summary, ContentMode::Compact);
+        assert_eq!(compact[1].content, "[Tools: Bash]");
+    }
+
+    #[test]
+    fn message_search_matches_commands_and_tool_output_pass_matches_outputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let summary = write_claude_session(temp.path(), "s1", &BASH_TURN);
+        let index_root = tempfile::tempdir().unwrap();
+        let index = crate::session_search::SearchTextIndex::open(index_root.path()).unwrap();
+
+        let query = SearchQuery::new(&["release.py", "push"], 100, false);
+        let hits = search_session_messages(&summary, &query, Some(&index));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].match_mode, MatchMode::And);
+        assert_eq!(hits[0].match_source, MatchSource::Content);
+        assert!(hits[0].matches[0].snippet.contains("release.py push"));
+
+        // Error lines of tool output are indexed, ranked as tool-output evidence...
+        let query = SearchQuery::new(&["bak-855"], 100, false);
+        let indexed = search_session_messages(&summary, &query, Some(&index));
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(indexed[0].match_source, MatchSource::ToolOutput);
+        // ...and the deep pass finds the same output from the raw file.
+        let deep = search_session_tool_output(&summary, &query);
+        assert_eq!(deep.len(), 1);
+        assert_eq!(deep[0].match_source, MatchSource::ToolOutput);
+        assert_eq!(deep[0].matches[0].role, "tool");
+    }
+
+    #[test]
+    fn partial_matches_of_common_words_do_not_hide_a_later_full_match() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut lines: Vec<String> = (0..25)
+            .map(|i| {
+                format!(
+                    r#"{{"type":"user","timestamp":"2026-08-02T00:00:{i:02}Z","message":{{"role":"user","content":"note {i}: remember to check"}}}}"#
+                )
+            })
+            .collect();
+        lines.push(
+            r#"{"type":"user","timestamp":"2026-08-02T00:01:00Z","message":{"role":"user","content":"expected null to be truthy"}}"#
+                .to_string(),
+        );
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let summary = write_claude_session(temp.path(), "s1", &refs);
+        let index_root = tempfile::tempdir().unwrap();
+        let index = crate::session_search::SearchTextIndex::open(index_root.path()).unwrap();
+
+        let query = SearchQuery::new(&["to", "truthy"], 100, false);
+        let results = search_session_messages(&summary, &query, Some(&index));
+        let and = results
+            .iter()
+            .find(|r| r.match_mode == MatchMode::And)
+            .expect("full match after 25 partial matches");
+        assert!(and.matches[0].snippet.contains("truthy"));
+        let or = results
+            .iter()
+            .find(|r| r.match_mode == MatchMode::Or)
+            .unwrap();
+        assert_eq!(or.matches.len(), MAX_MATCHES_PER_SESSION);
+    }
+
+    #[test]
+    fn around_anchor_falls_back_to_tool_output_and_annotates_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let summary = write_claude_session(temp.path(), "s1", &BASH_TURN);
+        let mut messages = collect_display_messages_for_summary_mode(&summary, ContentMode::Search);
+
+        assert_eq!(
+            locate_around_anchor(&messages, "release.py"),
+            Some((1, false))
+        );
+        assert_eq!(locate_around_anchor(&messages, "BAK-855"), Some((1, true)));
+        assert_eq!(locate_around_anchor(&messages, "absent"), None);
+        assert_eq!(find_around_range(&messages, "bak-855", 0), Some((1, 2)));
+
+        annotate_tool_output_anchor(&mut messages[1], "bak-855");
+        assert!(messages[1]
+            .content
+            .contains("[Tool output] fatal: bak-855 checksum mismatch"));
+    }
+
+    #[test]
+    fn search_context_demotes_current_session_and_boosts_current_project() {
+        let result = |id: &str, project: &str, score: f64| SessionSearchResult {
+            summary: make_test_summary(id, project, SessionSource::Claude),
+            matches: vec![],
+            score,
+            match_mode: MatchMode::And,
+            match_source: MatchSource::Content,
+            current: false,
+            best_gap: None,
+        };
+        let mut results = vec![
+            result("me", "here", 0.9),
+            result("other-project", "elsewhere", 0.5),
+            result("same-project", "here", 0.4),
+        ];
+        apply_search_context(&mut results, Some("me"), Some("here"));
+        let order: Vec<&str> = results
+            .iter()
+            .map(|r| r.summary.session_id.as_str())
+            .collect();
+        // 0.4 + bonus beats 0.5; the running session goes last despite its top score.
+        assert_eq!(order, vec!["same-project", "other-project", "me"]);
+        assert!(results[2].current);
+
+        // Tool-output-only evidence ranks below message evidence regardless of score.
+        let mut mixed = vec![result("a", "x", 0.1), result("b", "x", 0.9)];
+        mixed[1].match_source = MatchSource::ToolOutput;
+        sort_search_results(&mut mixed);
+        assert_eq!(mixed[0].summary.session_id, "a");
+    }
+
+    #[test]
+    fn search_fallback_lists_recent_project_sessions_without_current() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut old = write_claude_session(temp.path(), "old", &BASH_TURN);
+        old.last_activity = Some("2026-08-01T00:00:00Z".to_string());
+        let mut new = write_claude_session(temp.path(), "new", &BASH_TURN);
+        new.last_activity = Some("2026-08-03T00:00:00Z".to_string());
+        let mut me = write_claude_session(temp.path(), "me", &BASH_TURN);
+        me.last_activity = Some("2026-08-04T00:00:00Z".to_string());
+        let mut other = make_test_summary("other", "elsewhere", SessionSource::Claude);
+        other.last_activity = Some("2026-08-05T00:00:00Z".to_string());
+        let sessions = vec![old, new, me, other];
+
+        let fallback = build_search_fallback(&sessions, Some("proj"), Some("me"));
+        let ids: Vec<&str> = fallback.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["new", "old"]);
+        assert_eq!(
+            fallback[0].recent_messages,
+            vec!["deploy it to production".to_string()]
+        );
+
+        // Unknown project: newest sessions of any project.
+        let any = build_search_fallback(&sessions, None, None);
+        assert_eq!(any[0].session_id, "other");
+    }
+
+    #[test]
+    fn compaction_recap_is_detected() {
+        assert!(is_compaction_recap(
+            "This session is being continued from a previous conversation that ran out of context."
+        ));
+        assert!(!is_compaction_recap("继续上次的会话"));
+    }
+
+    #[test]
+    fn search_zero_hint_suggests_splitting_long_chinese_terms() {
+        assert!(search_zero_hint(&["检索准确率"], false)
+            .unwrap()
+            .contains("拆成"));
+        assert!(search_zero_hint(&["foo", "bar"], false).is_some());
+        assert!(search_zero_hint(&["foo"], false).is_none());
+    }
+
+    #[test]
+    fn project_filter_matches_case_insensitively() {
+        assert!(project_name_matches("CLIProxyAPI", "cliproxyapi"));
+        assert!(project_name_matches("demo", " demo "));
+        assert!(!project_name_matches("demo", "demo2"));
     }
 
     #[test]

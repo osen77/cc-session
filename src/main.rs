@@ -21,6 +21,7 @@ mod session_cache;
 mod session_diagnostics;
 mod session_maintenance;
 mod session_model;
+mod session_search;
 mod sync;
 mod undo;
 
@@ -629,7 +630,7 @@ enum SessionAction {
         #[arg(short, long, default_value_t = 100)]
         context: usize,
 
-        /// Maximum number of match results (default: 10)
+        /// Maximum number of sessions (and memory files) to show, 3 matches each (default: 10)
         #[arg(short = 'n', long, default_value_t = 10)]
         limit: usize,
 
@@ -648,6 +649,12 @@ enum SessionAction {
         /// Treat the whole query as one phrase instead of whitespace-separated keywords
         #[arg(long)]
         phrase: bool,
+
+        /// Also search tool outputs (command output, file reads) of every session; slow.
+        /// Without it, tool outputs are only searched in the current project when
+        /// nothing else matched.
+        #[arg(long)]
+        deep: bool,
     },
 
     /// Show session details (supports drill-down with --tail/--head/--around)
@@ -1331,6 +1338,7 @@ fn main() -> Result<()> {
                     json,
                     active_only,
                     phrase,
+                    deep,
                 }) => {
                     let filter = search_project.as_deref().or(project.as_deref());
                     let keywords: Vec<&str> = keyword.iter().map(|s| s.as_str()).collect();
@@ -1346,6 +1354,7 @@ fn main() -> Result<()> {
                             active_only,
                             source.into(),
                             phrase,
+                            deep,
                         ),
                         json,
                     )?;
@@ -1539,6 +1548,7 @@ mod tests {
                 json: _,
                 active_only: _,
                 phrase: _,
+                deep: _,
             } => {}
             SessionAction::Show {
                 session_id: _,

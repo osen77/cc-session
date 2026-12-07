@@ -325,6 +325,34 @@ impl ConversationSession {
     ///   `<truncated>{"parentUuid":"...valid...}`
     ///
     /// Scans for `{"parentUuid"` boundaries and parses each candidate.
+    /// Decode one JSONL line, recovering concatenated objects from a corrupted line the
+    /// same way full-file parsing does. Returns an empty vec for unusable lines.
+    pub(crate) fn entries_from_line(line: &str) -> Vec<ConversationEntry> {
+        if line.trim().is_empty() {
+            return Vec::new();
+        }
+        match serde_json::from_str::<ConversationEntry>(line) {
+            Ok(entry) => vec![entry],
+            Err(_) => Self::try_recover_entries(line),
+        }
+    }
+
+    /// Searchable `(role, text)` of one entry, matching what full-content display shows:
+    /// user/assistant text plus tool inputs; tool results and system content excluded.
+    pub(crate) fn entry_search_text(entry: &ConversationEntry) -> Option<(&'static str, String)> {
+        let role = match entry.entry_type.as_str() {
+            "user" => "user",
+            "assistant" => "assistant",
+            _ => return None,
+        };
+        if Self::is_tool_result_entry(entry) {
+            return None;
+        }
+        let msg = entry.message.as_ref()?;
+        let text = Self::extract_display_content_full(msg, role == "user")?;
+        (!text.trim().is_empty()).then_some((role, text))
+    }
+
     fn try_recover_entries(line: &str) -> Vec<ConversationEntry> {
         let mut recovered = Vec::new();
         let needle = r#"{"parentUuid""#;
@@ -523,6 +551,158 @@ impl ConversationSession {
         Some(tools)
     }
 
+    /// Searchable one-block rendering of a `tool_use`: the tool name followed by its
+    /// high-signal string inputs (shell command, paths, patterns, prompts).
+    ///
+    /// Bulky payloads such as Edit/Write bodies are left out on purpose. Returns `None`
+    /// for `ccs session` lookups so later searches don't match their own query echoes.
+    pub fn tool_use_search_text(block: &Value) -> Option<String> {
+        const KEYS: [&str; 12] = [
+            "command",
+            "file_path",
+            "path",
+            "notebook_path",
+            "pattern",
+            "glob",
+            "query",
+            "url",
+            "skill",
+            "args",
+            "prompt",
+            "description",
+        ];
+        const MAX_VALUE_CHARS: usize = 1000;
+
+        if block.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
+            return None;
+        }
+        let name = block
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("unknown");
+        let input = block.get("input");
+        let mut parts = Vec::new();
+        for key in KEYS {
+            let Some(value) = input.and_then(|i| i.get(key)).and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            if key == "command" && value.contains("ccs session ") {
+                return None;
+            }
+            let mut value: String = value.chars().take(MAX_VALUE_CHARS).collect();
+            if key == "description" {
+                value = format!("# {}", value);
+            }
+            parts.push(value);
+        }
+        if parts.is_empty() {
+            Some(format!("[{}]", name))
+        } else {
+            Some(format!("[{}] {}", name, parts.join(" ")))
+        }
+    }
+
+    /// Plain text of every non-interactive `tool_result` block in a message, for search.
+    /// Each result is capped so one huge file read cannot dominate memory.
+    pub fn tool_result_search_text(message: &Value) -> Option<String> {
+        const MAX_RESULT_CHARS: usize = 50_000;
+
+        let arr = message.get("content")?.as_array()?;
+        let mut parts = Vec::new();
+        for block in arr {
+            if block.get("type").and_then(|t| t.as_str()) != Some("tool_result") {
+                continue;
+            }
+            let text = match block.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .filter_map(|item| item.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => continue,
+            };
+            if text.trim().is_empty() || is_user_interaction_result(&text) {
+                continue;
+            }
+            parts.push(text.chars().take(MAX_RESULT_CHARS).collect::<String>());
+        }
+        (!parts.is_empty()).then(|| parts.join("\n"))
+    }
+
+    /// Short error-looking lines of each `tool_result` block, keyed by `tool_use_id`.
+    ///
+    /// Tool output is too big to index whole, but its error lines are what people come
+    /// back to search for ("上次那个报错"). Lines are trimmed and capped; at most
+    /// `MAX_LINES` per result.
+    pub(crate) fn tool_result_error_lines(message: &Value) -> Vec<(String, Vec<String>)> {
+        const MAX_LINES: usize = 20;
+        const MAX_LINE_CHARS: usize = 300;
+        const MARKERS: [&str; 18] = [
+            "error",
+            "failed",
+            "failure",
+            "fatal",
+            "panic",
+            "exception",
+            "traceback",
+            "denied",
+            "not found",
+            "no such",
+            "cannot",
+            "unable to",
+            "refused",
+            "timed out",
+            "错误",
+            "失败",
+            "异常",
+            "报错",
+        ];
+
+        let Some(arr) = message.get("content").and_then(|c| c.as_array()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for block in arr {
+            if block.get("type").and_then(|t| t.as_str()) != Some("tool_result") {
+                continue;
+            }
+            let id = block
+                .get("tool_use_id")
+                .and_then(|i| i.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let text = match block.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .filter_map(|item| item.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => continue,
+            };
+            let lines: Vec<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.chars().count() >= 8)
+                .filter(|l| {
+                    let lower = l.to_lowercase();
+                    MARKERS.iter().any(|m| lower.contains(m))
+                })
+                .take(MAX_LINES)
+                .map(|l| l.chars().take(MAX_LINE_CHARS).collect())
+                .collect();
+            if !lines.is_empty() {
+                out.push((id, lines));
+            }
+        }
+        out
+    }
+
     /// Format a single content block for display.
     /// Simplifies tool_use, tool_result, image blocks into tags.
     pub fn format_content_block(block: &Value) -> Option<String> {
@@ -661,17 +841,13 @@ impl ConversationSession {
                                 Some(text.to_string())
                             }
                         }
-                        "tool_use" => {
+                        "tool_use" => Self::tool_use_search_text(block).or_else(|| {
                             let name = block
                                 .get("name")
                                 .and_then(|n| n.as_str())
                                 .unwrap_or("unknown");
-                            if let Some(file) = extract_file_hint(block) {
-                                Some(format!("[Tool: {} -> {}]", name, file))
-                            } else {
-                                Some(format!("[Tool: {}]", name))
-                            }
-                        }
+                            Some(format!("[Tool: {}]", name))
+                        }),
                         "tool_result" => {
                             let content_str =
                                 block.get("content").and_then(|c| c.as_str()).unwrap_or("");
@@ -1593,16 +1769,92 @@ mod tests {
             "role": "assistant",
             "content": [
                 {"type": "text", "text": "I'll create a file with this code:\n```python\ndef hello():\n    pass\n```"},
-                {"type": "tool_use", "name": "Write", "id": "t1", "input": {"file_path": "/app.py", "content": "..."}}
+                {"type": "tool_use", "name": "Write", "id": "t1", "input": {"file_path": "/app.py", "content": "WRITE_BODY"}}
             ]
         });
         let full = ConversationSession::extract_display_content_full(&msg, false).unwrap();
         assert!(full.contains("def hello()"));
-        assert!(full.contains("[Tool: Write -> app.py]"));
+        // Full mode keeps the whole path (searchable) but never the Write body.
+        assert!(full.contains("[Write] /app.py"));
+        assert!(!full.contains("WRITE_BODY"));
 
         let simplified = ConversationSession::extract_display_content(&msg, false).unwrap();
         assert!(!simplified.contains("def hello()"));
         assert!(simplified.contains("[Code: python]"));
+    }
+
+    #[test]
+    fn test_tool_use_search_text_keeps_command_and_skips_bodies() {
+        let bash = serde_json::json!({
+            "type": "tool_use", "name": "Bash",
+            "input": {"command": "python3 doubao_api.py submit --run evj-1", "description": "派发豆包"}
+        });
+        assert_eq!(
+            ConversationSession::tool_use_search_text(&bash).as_deref(),
+            Some("[Bash] python3 doubao_api.py submit --run evj-1 # 派发豆包")
+        );
+
+        let edit = serde_json::json!({
+            "type": "tool_use", "name": "Edit",
+            "input": {"file_path": "/src/a.rs", "old_string": "SECRET_BODY", "new_string": "X"}
+        });
+        let text = ConversationSession::tool_use_search_text(&edit).unwrap();
+        assert_eq!(text, "[Edit] /src/a.rs");
+        assert!(!text.contains("SECRET_BODY"));
+
+        let bare = serde_json::json!({"type": "tool_use", "name": "TodoWrite", "input": {}});
+        assert_eq!(
+            ConversationSession::tool_use_search_text(&bare).as_deref(),
+            Some("[TodoWrite]")
+        );
+    }
+
+    #[test]
+    fn test_tool_use_search_text_drops_ccs_lookup_echo() {
+        let echo = serde_json::json!({
+            "type": "tool_use", "name": "Bash",
+            "input": {"command": "ccs session search 检索 准确率 --json"}
+        });
+        assert!(ConversationSession::tool_use_search_text(&echo).is_none());
+    }
+
+    #[test]
+    fn test_tool_result_search_text_reads_string_and_array_results() {
+        let msg = serde_json::json!({
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "a", "content": "error: second load changed the persisted hash"},
+                {"type": "tool_result", "tool_use_id": "b", "content": [{"type": "text", "text": "line two"}]},
+                {"type": "tool_result", "tool_use_id": "c", "content": "User has answered your questions: \"q\"=\"a\""}
+            ]
+        });
+        let text = ConversationSession::tool_result_search_text(&msg).unwrap();
+        assert!(text.contains("second load changed the persisted hash"));
+        assert!(text.contains("line two"));
+        assert!(!text.contains("User has answered"));
+
+        let plain = serde_json::json!({"role": "user", "content": "hi"});
+        assert!(ConversationSession::tool_result_search_text(&plain).is_none());
+    }
+
+    #[test]
+    fn test_tool_result_error_lines_keeps_only_short_error_lines() {
+        let long = format!("Error: {}", "x".repeat(400));
+        let msg = serde_json::json!({
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": format!(
+                    "compiling...\nerror[E0432]: unresolved import `crate::x`\nok\n部署失败：端口被占用\n{long}")},
+                {"type": "tool_result", "tool_use_id": "t2", "content": "all good, 3 tests passed"}
+            ]
+        });
+        let lines = ConversationSession::tool_result_error_lines(&msg);
+        assert_eq!(lines.len(), 1);
+        let (id, lines) = &lines[0];
+        assert_eq!(id, "t1");
+        assert_eq!(lines[0], "error[E0432]: unresolved import `crate::x`");
+        assert_eq!(lines[1], "部署失败：端口被占用");
+        assert_eq!(lines[2].chars().count(), 300);
     }
 
     #[test]
