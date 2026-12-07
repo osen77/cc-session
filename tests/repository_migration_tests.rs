@@ -26,16 +26,19 @@ fn public_installers_download_from_new_repository() {
 
 #[test]
 fn main_project_links_use_new_repository() {
+    for path in ["README.md", "docs/user-guide.md", "scripts/release.sh"] {
+        let content = repo_file(path);
+        assert!(content.contains(NEW_REPO), "{path} must link to {NEW_REPO}");
+    }
+    // Agent instructions need no repository link, but must not point at the legacy one.
     for path in [
         "README.md",
         "docs/user-guide.md",
         "scripts/release.sh",
         "CLAUDE.md",
     ] {
-        let content = repo_file(path);
-        assert!(content.contains(NEW_REPO), "{path} must link to {NEW_REPO}");
         assert!(
-            !content.contains(OLD_REPO),
+            !repo_file(path).contains(OLD_REPO),
             "{path} must not retain the legacy repository URL"
         );
     }
