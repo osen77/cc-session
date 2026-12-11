@@ -833,16 +833,16 @@ mod tests {
         let f = Fixture::new();
         let local = f.root.join("-local-project");
         let absent = |_: &Path| -> Result<VolumeIdentity> { anyhow::bail!("volume absent") };
-        assert!(resolve_with_probe(&f.root, &[f.mapping.clone()], &local, &absent).is_err());
+        assert!(resolve_with_probe(&f.root, std::slice::from_ref(&f.mapping), &local, &absent).is_err());
         let wrong = |_: &Path| {
             Ok(VolumeIdentity {
                 volume_uuid: uuid::Uuid::nil().to_string(),
                 ..f.volume.clone()
             })
         };
-        assert!(resolve_with_probe(&f.root, &[f.mapping.clone()], &local, &wrong).is_err());
+        assert!(resolve_with_probe(&f.root, std::slice::from_ref(&f.mapping), &local, &wrong).is_err());
         fs::remove_dir(&f.mapping.target).unwrap();
-        assert!(resolve_with_probe(&f.root, &[f.mapping.clone()], &local, &f.probe()).is_err());
+        assert!(resolve_with_probe(&f.root, std::slice::from_ref(&f.mapping), &local, &f.probe()).is_err());
     }
 
     #[test]
@@ -851,10 +851,10 @@ mod tests {
         assert!(enumerate_with_probe(&f.root, &[], &f.probe()).is_err());
         let alias = f.root.with_file_name("alias");
         symlink(&f.root, &alias).unwrap();
-        assert!(enumerate_with_probe(&alias, &[f.mapping.clone()], &f.probe()).is_err());
+        assert!(enumerate_with_probe(&alias, std::slice::from_ref(&f.mapping), &f.probe()).is_err());
         fs::remove_dir(&f.mapping.target).unwrap();
         symlink(f.root.join("-local-project"), &f.mapping.target).unwrap();
-        assert!(enumerate_with_probe(&f.root, &[f.mapping.clone()], &f.probe()).is_err());
+        assert!(enumerate_with_probe(&f.root, std::slice::from_ref(&f.mapping), &f.probe()).is_err());
     }
 
     #[test]
@@ -873,14 +873,14 @@ mod tests {
                 ..f.volume.clone()
             })
         };
-        assert!(enumerate_with_probe(&f.root, &[f.mapping.clone()], &wrong_device).is_err());
+        assert!(enumerate_with_probe(&f.root, std::slice::from_ref(&f.mapping), &wrong_device).is_err());
         fs::remove_file(f.root.join(&f.mapping.project_dir)).unwrap();
         symlink(
             f.root.join("-local-project"),
             f.root.join(&f.mapping.project_dir),
         )
         .unwrap();
-        assert!(enumerate_with_probe(&f.root, &[f.mapping.clone()], &f.probe()).is_err());
+        assert!(enumerate_with_probe(&f.root, std::slice::from_ref(&f.mapping), &f.probe()).is_err());
     }
 
     #[test]
@@ -903,13 +903,13 @@ mod tests {
         invalid_uuid.volume_uuid = "not-a-uuid".into();
         assert!(enumerate_with_probe(&f.root, &[invalid_uuid], &f.probe()).is_err());
         fs::remove_file(f.root.join(&f.mapping.project_dir)).unwrap();
-        assert!(enumerate_with_probe(&f.root, &[f.mapping.clone()], &f.probe()).is_err());
+        assert!(enumerate_with_probe(&f.root, std::slice::from_ref(&f.mapping), &f.probe()).is_err());
         symlink(
             Path::new("../../volume/Claude/projects/-external-project"),
             f.root.join(&f.mapping.project_dir),
         )
         .unwrap();
-        assert!(enumerate_with_probe(&f.root, &[f.mapping.clone()], &f.probe()).is_err());
+        assert!(enumerate_with_probe(&f.root, std::slice::from_ref(&f.mapping), &f.probe()).is_err());
     }
 
     #[test]
@@ -987,11 +987,11 @@ mod tests {
             let mapping = external.as_mapping();
             fs::remove_file(&projects_root).unwrap();
             fs::create_dir(&projects_root).unwrap();
-            assert!(enumerate(&projects_root, &[mapping.clone()]).is_err());
+            assert!(enumerate(&projects_root, std::slice::from_ref(&mapping)).is_err());
             fs::remove_dir(&projects_root).unwrap();
             symlink(&target, &projects_root).unwrap();
             fs::remove_dir_all(&target).unwrap();
-            assert!(enumerate(&projects_root, &[mapping.clone()]).is_err());
+            assert!(enumerate(&projects_root, std::slice::from_ref(&mapping)).is_err());
             fs::create_dir_all(target.join("project")).unwrap();
             let legacy = ProjectRootMapping {
                 project_dir: "legacy".into(),
@@ -1005,12 +1005,14 @@ mod tests {
 
     #[test]
     fn mixed_external_and_legacy_filter_config_is_rejected() {
-        let mut config = crate::filter::FilterConfig::default();
-        config.external_projects_root = Some(ExternalProjectsRoot {
-            target: PathBuf::from("/Volumes/Data/Claude/projects"),
-            trusted_root: PathBuf::from("/Volumes/Data/Claude"),
-            volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C6".into(),
-        });
+        let mut config = crate::filter::FilterConfig {
+            external_projects_root: Some(ExternalProjectsRoot {
+                target: PathBuf::from("/Volumes/Data/Claude/projects"),
+                trusted_root: PathBuf::from("/Volumes/Data/Claude"),
+                volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C6".into(),
+            }),
+            ..crate::filter::FilterConfig::default()
+        };
         config.project_roots.push(ProjectRootMapping {
             project_dir: "legacy".into(),
             target: PathBuf::from("/Volumes/Data/Claude/projects/legacy"),
@@ -1024,7 +1026,7 @@ mod tests {
     #[test]
     fn mixed_projects_preserve_identity_and_internal_links_remain_forbidden() {
         let f = Fixture::new();
-        let roots = enumerate_with_probe(&f.root, &[f.mapping.clone()], &f.probe()).unwrap();
+        let roots = enumerate_with_probe(&f.root, std::slice::from_ref(&f.mapping), &f.probe()).unwrap();
         assert_eq!(
             roots
                 .iter()
@@ -1034,7 +1036,7 @@ mod tests {
         );
         let external = resolve_with_probe(
             &f.root,
-            &[f.mapping.clone()],
+            std::slice::from_ref(&f.mapping),
             &f.root.join(&f.mapping.project_dir),
             &f.probe(),
         )
@@ -1053,7 +1055,7 @@ mod tests {
         .is_err());
         assert!(resolve_with_probe(
             &f.root,
-            &[f.mapping.clone()],
+            std::slice::from_ref(&f.mapping),
             &f.root.join("../outside"),
             &f.probe()
         )

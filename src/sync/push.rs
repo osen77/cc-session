@@ -510,7 +510,7 @@ fn sync_auto_memory_directories(
             .or_default();
         for (file_name, bytes) in &snapshot.files {
             file_set.insert(file_name.clone());
-            let relative = memory_relative.join(&file_name);
+            let relative = memory_relative.join(file_name);
             let destination =
                 safe_join_within_sync_projects_root(sync_repo_path, projects_dir, &relative)?;
             if let Ok(metadata) = fs::symlink_metadata(&destination) {

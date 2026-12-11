@@ -30,10 +30,10 @@ pub fn runtime_hooks_enabled() -> bool {
     let Ok(dir) = ConfigManager::config_dir() else {
         return false;
     };
-    match std::fs::symlink_metadata(dir.join("hooks-disabled")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-        _ => false,
-    }
+    matches!(
+        std::fs::symlink_metadata(dir.join("hooks-disabled")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 pub fn handle_hooks_runtime(enabled: Option<bool>) -> Result<()> {
@@ -1712,12 +1712,14 @@ mod tests {
         let project_name = git_root.path().file_name().unwrap().to_str().unwrap();
         std::fs::create_dir(claude_dir.path().join(format!("-tmp-{project_name}"))).unwrap();
 
-        let mut config = crate::filter::FilterConfig::default();
-        config.external_projects_root = Some(crate::project_roots::ExternalProjectsRoot {
-            target: PathBuf::from("/Volumes/Data/Claude/projects"),
-            trusted_root: PathBuf::from("/Volumes/Data/Claude"),
-            volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C6".into(),
-        });
+        let mut config = crate::filter::FilterConfig {
+            external_projects_root: Some(crate::project_roots::ExternalProjectsRoot {
+                target: PathBuf::from("/Volumes/Data/Claude/projects"),
+                trusted_root: PathBuf::from("/Volumes/Data/Claude"),
+                volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C6".into(),
+            }),
+            ..crate::filter::FilterConfig::default()
+        };
         config.project_roots.push(crate::project_roots::ProjectRootMapping {
             project_dir: "legacy".into(),
             target: PathBuf::from("/Volumes/Data/Claude/projects/legacy"),

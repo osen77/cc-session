@@ -254,8 +254,10 @@ mod tests {
             trusted_root: trusted,
             volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C6".into(),
         };
-        let mut filter = FilterConfig::default();
-        filter.external_projects_root = Some(external.clone());
+        let filter = FilterConfig {
+            external_projects_root: Some(external.clone()),
+            ..FilterConfig::default()
+        };
         filter.save().unwrap();
         let state_before = fs::read(ConfigManager::state_file_path().unwrap()).unwrap();
         let config_before = fs::read(ConfigManager::filter_config_path().unwrap()).unwrap();

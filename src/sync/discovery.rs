@@ -131,7 +131,7 @@ pub(crate) fn discover_local_sessions_in_roots(
                 Path::new(&s.file_path).file_stem().and_then(|s| s.to_str())
                     == Some(s.session_id.as_str())
             };
-            let replace = sessions.get(&session.session_id).map_or(true, |old| {
+            let replace = sessions.get(&session.session_id).is_none_or(|old| {
                 (canonical(&session) && !canonical(old))
                     || (canonical(&session) == canonical(old)
                         && session.message_count() > old.message_count())

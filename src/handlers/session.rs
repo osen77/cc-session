@@ -363,6 +363,7 @@ fn project_name_matches(project_name: &str, filter: &str) -> bool {
     project_name.eq_ignore_ascii_case(filter.trim())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assemble_query_summaries_with_roots(
     active: Vec<SessionSummary>,
     visibility: &VisibilityIndex,

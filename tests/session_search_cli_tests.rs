@@ -20,7 +20,7 @@ fn line(session: &str, cwd: &str, ts: &str, kind: &str, content: &str) -> String
     )
 }
 
-fn write_session(home: &Path, project: &str, cwd: &str, session: &str, lines: &[String]) {
+fn write_session(home: &Path, project: &str, session: &str, lines: &[String]) {
     let dir = home.join(".claude/projects").join(project);
     fs::create_dir_all(&dir).unwrap();
     fs::write(
@@ -49,7 +49,6 @@ fn fixture() -> Fixture {
     write_session(
         home.path(),
         "-alpha",
-        &alpha_cwd,
         "aaaa1111-cmd",
         &[
             line(
@@ -81,7 +80,6 @@ fn fixture() -> Fixture {
         write_session(
             home.path(),
             "-beta",
-            "/tmp/beta",
             &id,
             &[
                 line(
