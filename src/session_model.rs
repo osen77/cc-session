@@ -207,6 +207,10 @@ pub struct SessionSummary {
     pub file_size: u64,
     /// Whether a user-created custom title protects this session from title replacement.
     pub has_custom_title: bool,
+    /// First real user prompt, set only when `title` came from Claude Code's AI-generated
+    /// title. Classification and validity checks keep using the prompt so maintenance
+    /// heuristics (probe words, repeated-prompt bursts) are unaffected by display titles.
+    pub first_prompt_title: Option<String>,
 }
 
 impl SessionSummary {
@@ -245,10 +249,23 @@ impl SessionSummary {
             }
         }
 
+        // Display title follows Claude Code (custom > ai-title > first prompt); when the
+        // ai-title wins, keep the prompt so maintenance keeps its pre-ai-title inputs.
+        let prompt_title = || {
+            session
+                .prompt_title()
+                .unwrap_or_else(|| "(No title)".to_string())
+        };
+        let (title, first_prompt_title) = match (session.custom_title(), session.ai_title()) {
+            (Some(custom), _) => (custom, None),
+            (None, Some(ai)) => (ai, Some(prompt_title())),
+            (None, None) => (prompt_title(), None),
+        };
+
         SessionSummary {
             source: SessionSource::Claude.as_str().to_string(),
             session_id: session.session_id.clone(),
-            title: session.title().unwrap_or_else(|| "(No title)".to_string()),
+            title,
             project_name: project_name.to_string(),
             project_dir: project_dir.to_path_buf(),
             cwd: session.cwd().map(str::to_string),
@@ -260,6 +277,7 @@ impl SessionSummary {
             last_activity: session.latest_timestamp(),
             file_size,
             has_custom_title: session.has_custom_title(),
+            first_prompt_title,
         }
     }
 
@@ -268,7 +286,17 @@ impl SessionSummary {
     /// This semantic check is shared by active filesystem scans and recycled-file
     /// queries so parseable metadata-only or title-less sessions are never exposed.
     pub(crate) fn is_valid(&self) -> bool {
-        self.message_count > 0 && !self.title.trim().is_empty() && self.title != "(No title)"
+        let title = self.classification_title();
+        self.message_count > 0 && !title.trim().is_empty() && title != "(No title)"
+    }
+
+    /// Title used by maintenance heuristics and validity checks.
+    ///
+    /// This is the pre-AI-title semantics (custom title, else first real prompt), so
+    /// switching the display title to Claude Code's `ai-title` never changes which
+    /// sessions are hidden or classified as throwaway.
+    pub(crate) fn classification_title(&self) -> &str {
+        self.first_prompt_title.as_deref().unwrap_or(&self.title)
     }
 
     /// Get a truncated title for display (Unicode-safe).
@@ -337,6 +365,7 @@ impl SessionSummary {
             last_activity: session.latest_timestamp(),
             file_size,
             has_custom_title: false,
+            first_prompt_title: None,
         }
     }
 
@@ -376,6 +405,7 @@ impl SessionSummary {
             last_activity: session.latest_timestamp(),
             file_size,
             has_custom_title: false,
+            first_prompt_title: None,
         }
     }
 
@@ -430,6 +460,7 @@ impl SessionSummary {
             last_activity,
             file_size,
             has_custom_title: false,
+            first_prompt_title: None,
         }
     }
 
@@ -470,6 +501,7 @@ impl SessionSummary {
             last_activity: db.last_modified_time.clone(),
             file_size: 0,
             has_custom_title: false,
+            first_prompt_title: None,
         }
     }
 }
@@ -560,6 +592,46 @@ mod tests {
     }
 
     #[test]
+    fn from_session_displays_ai_title_but_classifies_on_first_prompt() {
+        let parse = |line: &str| -> crate::parser::ConversationEntry {
+            serde_json::from_str(line).unwrap()
+        };
+        let user =
+            parse(r#"{"type":"user","message":{"role":"user","content":"ok"},"sessionId":"s1"}"#);
+        let ai = parse(r#"{"type":"ai-title","aiTitle":"Quick check-in","sessionId":"s1"}"#);
+        let custom = parse(r#"{"type":"custom-title","customTitle":"renamed","sessionId":"s1"}"#);
+        let summary = |entries: Vec<crate::parser::ConversationEntry>| {
+            SessionSummary::from_session(
+                &ConversationSession {
+                    session_id: "s1".to_string(),
+                    entries,
+                    file_path: "s1.jsonl".to_string(),
+                },
+                "project",
+                Path::new("."),
+            )
+        };
+
+        let ai_titled = summary(vec![user.clone(), ai.clone()]);
+        assert_eq!(ai_titled.title, "Quick check-in");
+        assert_eq!(ai_titled.classification_title(), "ok");
+
+        let renamed = summary(vec![user.clone(), ai.clone(), custom]);
+        assert_eq!(renamed.title, "renamed");
+        assert_eq!(renamed.first_prompt_title, None);
+        assert_eq!(renamed.classification_title(), "renamed");
+
+        let plain = summary(vec![user]);
+        assert_eq!(plain.title, "ok");
+        assert_eq!(plain.first_prompt_title, None);
+
+        // An ai-title alone must not make a prompt-less session visible.
+        let ai_only = summary(vec![ai]);
+        assert_eq!(ai_only.title, "Quick check-in");
+        assert_eq!(ai_only.classification_title(), "(No title)");
+    }
+
+    #[test]
     fn claude_session_id_from_path_preserves_file_stem_exactly() {
         assert_eq!(
             claude_session_id_from_path(Path::new("encoded/project/session-abc.jsonl")),
@@ -594,6 +666,7 @@ mod tests {
             last_activity: None,
             file_size: 1,
             has_custom_title: false,
+            first_prompt_title: None,
         };
         assert!(summary.is_valid());
 

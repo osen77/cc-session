@@ -789,6 +789,7 @@ fn cache_variant(title: &str) -> SessionIndexCache {
         session_id: format!("session-{title}"),
         title: title.to_string(),
         has_custom_title: title == "new",
+        first_prompt_title: None,
         project_name: "cache-task4".to_string(),
         project_dir: "/tmp/cache-task4".to_string(),
         cwd: Some("/tmp/cache-task4".to_string()),

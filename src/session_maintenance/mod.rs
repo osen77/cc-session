@@ -130,7 +130,7 @@ pub(crate) fn candidate_from_summary(
         cwd: summary.cwd.as_deref().map(PathBuf::from),
         // Set by the caller once the whole candidate set is known.
         repeated_title_burst: false,
-        title: summary.title.clone(),
+        title: summary.classification_title().to_string(),
         has_custom_title: summary.has_custom_title,
         user_message_count: summary.user_message_count,
         message_count: summary.message_count,
@@ -823,6 +823,7 @@ mod tests {
                 last_activity: Some(age.to_rfc3339()),
                 file_size: fs::metadata(file_path).unwrap().len(),
                 has_custom_title: false,
+                first_prompt_title: None,
             }
         }
 

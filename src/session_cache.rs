@@ -21,7 +21,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-const CACHE_VERSION: u32 = 5;
+const CACHE_VERSION: u32 = 6;
 const KNOWN_CACHE_SOURCES: [&str; 3] = ["claude", "codex", "omp"];
 const LEGACY_CONTENT_FINGERPRINT: &str = "";
 
@@ -139,6 +139,9 @@ pub struct CachedEntry {
     pub last_activity: Option<String>,
     #[serde(default)]
     pub has_custom_title: bool,
+    /// First-prompt title, kept only when `title` came from an AI-generated title.
+    #[serde(default)]
+    pub first_prompt_title: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -392,6 +395,7 @@ impl SessionIndexCache {
             last_activity: entry.last_activity.clone(),
             file_size,
             has_custom_title: entry.has_custom_title,
+            first_prompt_title: entry.first_prompt_title.clone(),
         })
     }
 
@@ -441,6 +445,7 @@ impl SessionIndexCache {
             last_activity: entry.last_activity.clone(),
             file_size,
             has_custom_title: entry.has_custom_title,
+            first_prompt_title: entry.first_prompt_title.clone(),
         })
     }
 
@@ -491,6 +496,7 @@ impl SessionIndexCache {
                 first_timestamp: summary.first_timestamp.clone(),
                 last_activity: summary.last_activity.clone(),
                 has_custom_title: summary.has_custom_title,
+                first_prompt_title: summary.first_prompt_title.clone(),
             },
         );
     }
@@ -811,6 +817,7 @@ mod tests {
             last_activity: Some("2024-01-02T00:00:00Z".to_string()),
             file_size: 1234,
             has_custom_title: true,
+            first_prompt_title: None,
         }
     }
 
@@ -1268,6 +1275,7 @@ mod tests {
             first_timestamp: None,
             last_activity: None,
             has_custom_title: false,
+            first_prompt_title: None,
         };
         let delta = CacheDelta {
             upserts: vec![CacheUpsert {
@@ -1718,6 +1726,7 @@ mod tests {
             first_timestamp: summary.first_timestamp,
             last_activity: summary.last_activity,
             has_custom_title: summary.has_custom_title,
+            first_prompt_title: summary.first_prompt_title.clone(),
         }
     }
 
@@ -1747,6 +1756,7 @@ mod tests {
                     first_timestamp: None,
                     last_activity: None,
                     has_custom_title: false,
+                    first_prompt_title: None,
                 },
             );
         }

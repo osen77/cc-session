@@ -21,7 +21,7 @@ claude-code-sync/
 │   │   └── remote.rs        # 远程操作
 │   ├── parser.rs            # JSONL 文件解析
 │   ├── session_model.rs     # 多来源 session identity 与摘要模型
-│   ├── session_cache.rs     # 可重建的 session index cache（v5）
+│   ├── session_cache.rs     # 可重建的 session index cache（v6）
 │   ├── session_search.rs    # search 文本索引（增量）、原始字节预过滤、当前项目识别
 │   ├── session_maintenance/ # 测试会话分类、生命周期、状态与回收事务
 │   │   ├── classifier.rs    # 保守纯分类器与硬保护
@@ -84,7 +84,7 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 
 ### 6. 交互会话管理与 Push 删除保护 (`handlers/session.rs`, `nav_select.rs`, `sync/delete_unlock.rs`)
 - 交互菜单用自研 `src/nav_select.rs`（`←` 返回，`→/Enter` 进入，支持子串过滤与 CJK 2 列宽度截断）；按键逻辑在纯 `NavState`；菜单下标由 `session_menu_slot` 与 `build_session_menu_options` 保持同步。
-- 会话标题提取（`parser.rs::title()`）跳过 `<ide_opened_file>`、`<ide_selection>`、`Warmup`。
+- 会话标题（`parser.rs::title()`）优先级：`custom-title` > 最后一条非空 `ai-title` > 第一条真实用户消息（跳过 `<ide_opened_file>`、`<ide_selection>`、`Warmup` 等）。标题取自 `ai-title` 时，`SessionSummary::first_prompt_title` 保留首句，维护分类与 `is_valid` 走 `classification_title()`，展示标题变化不影响隐藏/回收判定。
 - `ccs unlock-delete`（默认 15 分钟，存 `config_dir/delete-unlock.json`）：被动过期、fail-safe（文件损坏/缺失回退保护），窗口期内 push 自动等价 `--prune` 不写 tombstone。
 
 ### 7. 会话检索 (`handlers/session/search.rs`, `session_search.rs`)
@@ -92,6 +92,7 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 第 1 遍：消息和工具输入从 `SearchTextIndex` 读，位置 `{config_dir}/search-index/`，每个源文件对应 `meta.json` + `jsonl` 两个文件，rayon 并行。Claude 文件 append-only 增长时，用头部 64KB 哈希确认是追加，然后只解析新增的完整行；其他情况重建这一条。`records_len` 用来截掉中断的追加。抽取规则一变就要 bump `INDEX_FORMAT_VERSION`。工具输出里的报错行以 `role = "tool"` 存进索引（`tool_result_error_lines`，Read/Grep/Glob 的输出除外），命中时归入 ToolOutput 档。Agy 多个会话共用一个 SQLite，不进索引，继续走 FTS5 预过滤。每个会话的扫描只在消息 AND 命中凑满 20 条时提前结束，OR 部分命中不会挡住后面的全命中。
 - 第 2 遍：工具输出。条件是 `--deep`，或第 1 遍零命中且识别出当前项目；第 1 遍已命中的会话跳过。先用 `KeywordPrefilter`（aho-corasick、ASCII 大小写不敏感、8MB 分块带重叠）在原始字节上判断 All/Some/None，再按 `Search` 模式解析。JSON 转义字符或有大小写的非 ASCII 字符没法在字节层判断，这类关键词一律当作"存在"，宁可多扫一个文件，不漏判。
 - 排序依次比较：AND 优先于 OR，消息证据优先于只有工具输出的证据，当前会话（`CLAUDE_CODE_SESSION_ID`）排最后，最后按 score（时间、命中量、邻近度，当前项目 +0.15）。
+- 项目范围：`-p` 与交互菜单的项目内搜索走 `ProjectSearchScope`，范围是项目本身，再加上 cwd 落在该项目某个 cwd 子目录下的会话。cwd 按 `/` 和 `\` 拆分做组件前缀比较，home 及其祖先不作为根。因此 `-p` 时先全量扫描再过滤。`list`/计数仍走 `project_name_matches` 精确匹配。
 - 输出：`-n` 按会话数截断，每个会话最多 3 条；零命中时给 `fallback`（当前项目最近会话）和 `hint`。只有在全来源、无 `-p`、非 `--active-only`、扫描没降级时才 GC 孤儿索引。
 
 ## 单元测试与调试清单

@@ -991,6 +991,7 @@ fn cache_entry_from_candidate(candidate: &CandidateFile, summary: &SessionSummar
         first_timestamp: summary.first_timestamp.clone(),
         last_activity: summary.last_activity.clone(),
         has_custom_title: summary.has_custom_title,
+        first_prompt_title: summary.first_prompt_title.clone(),
     }
 }
 
@@ -2614,6 +2615,7 @@ fn extract_snippet_at(text: &str, match_pos: usize, max_len: usize) -> String {
 fn show_search_results(
     results: &[(SessionSummary, Vec<String>)],
     keyword: &str,
+    current_project: &str,
 ) -> Result<SessionMenuChoice> {
     println!();
     println!(
@@ -2635,10 +2637,17 @@ fn show_search_results(
 
     // Display results with snippets
     for (i, (session, snippets)) in results.iter().enumerate() {
+        // Name the project only for sessions pulled in from a subdirectory.
+        let project = if session.project_name == current_project {
+            String::new()
+        } else {
+            format!("{}, ", session.project_name)
+        };
         println!(
-            "{} {} ({} msgs, {})",
+            "{} {} ({}{} msgs, {})",
             format!("[{:>2}]", i + 1).cyan(),
             session.display_title(50).bold(),
+            project,
             session.message_count,
             session.relative_time()
         );
@@ -3388,9 +3397,21 @@ pub fn handle_session_interactive(
                     if let Ok(keyword) = keyword {
                         let keyword = keyword.trim().to_string();
                         if !keyword.is_empty() {
-                            let results = search_sessions(&sessions, &keyword);
+                            // Search also covers sessions run in subdirectories of
+                            // this project, which ccs files under the deeper folder.
+                            let scope = crate::session_search::ProjectSearchScope::new(
+                                &all_sessions,
+                                &project.name,
+                                dirs::home_dir().as_deref(),
+                            );
+                            let scoped: Vec<SessionSummary> = all_sessions
+                                .iter()
+                                .filter(|s| scope.contains(s))
+                                .cloned()
+                                .collect();
+                            let results = search_sessions(&scoped, &keyword);
                             if let SessionMenuChoice::Select(session) =
-                                show_search_results(&results, &keyword)?
+                                show_search_results(&results, &keyword, &project.name)?
                             {
                                 let mut session = session;
                                 let (exit_app, list_needs_refresh) =
@@ -5940,6 +5961,7 @@ mod tests {
             last_activity: Some("2026-08-02T00:01:00Z".to_string()),
             file_size: 100,
             has_custom_title: false,
+            first_prompt_title: None,
         }
     }
 
@@ -7200,6 +7222,7 @@ mod tests {
             last_activity: None,
             file_size: 0,
             has_custom_title: false,
+            first_prompt_title: None,
         };
 
         let short = session.display_title(20);
@@ -7224,6 +7247,7 @@ mod tests {
             last_activity: None,
             file_size: 0,
             has_custom_title: false,
+            first_prompt_title: None,
         };
 
         let short = session.display_title(10);
@@ -9091,6 +9115,7 @@ mod tests {
                 first_timestamp: None,
                 last_activity: None,
                 has_custom_title: false,
+                first_prompt_title: None,
             },
         );
         cache.save_with_result(&config).unwrap();

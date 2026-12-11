@@ -428,24 +428,43 @@ impl ConversationSession {
 
     /// Get the session title
     ///
-    /// Priority: custom-title entry (from Claude Code rename) > first real user message.
-    /// Skips system-generated content like `<ide_opened_file>` tags and "Warmup" messages.
+    /// Priority: custom-title entry (from Claude Code rename) > latest `ai-title`
+    /// entry (Claude Code's auto-generated title) > first real user message.
+    /// This matches what Claude Code's own `/resume` list and terminal tabs show.
     pub fn title(&self) -> Option<String> {
-        // Priority 1: custom-title entry (set by Claude Code rename)
-        // Use the last one in case of multiple renames
-        if let Some(custom) = self
-            .entries
+        self.custom_title()
+            .or_else(|| self.ai_title())
+            .or_else(|| self.prompt_title())
+    }
+
+    /// Latest non-empty custom title set by a Claude Code rename.
+    pub fn custom_title(&self) -> Option<String> {
+        self.entries
             .iter()
             .rev()
             .find(|e| e.entry_type == "custom-title")
             .and_then(|e| e.custom_title.as_deref())
-        {
-            if !custom.is_empty() {
-                return Some(custom.to_string());
-            }
-        }
+            .filter(|title| !title.trim().is_empty())
+            .map(str::to_string)
+    }
 
-        // Priority 2: first real user message
+    /// Latest non-empty AI-generated title (`{"type":"ai-title","aiTitle":...}`).
+    ///
+    /// Claude Code rewrites this entry repeatedly as the conversation evolves, so the
+    /// last occurrence is the current one.
+    pub fn ai_title(&self) -> Option<String> {
+        self.entries
+            .iter()
+            .rev()
+            .filter(|e| e.entry_type == "ai-title")
+            .filter_map(|e| e.extra.get("aiTitle").and_then(|t| t.as_str()))
+            .find(|title| !title.trim().is_empty())
+            .map(str::to_string)
+    }
+
+    /// First real user message, skipping system-generated content like
+    /// `<ide_opened_file>` tags and "Warmup" messages.
+    pub fn prompt_title(&self) -> Option<String> {
         for entry in self.entries.iter().filter(|e| e.entry_type == "user") {
             if let Some(msg) = entry.message.as_ref() {
                 if let Some(content) = msg.get("content") {
@@ -1314,6 +1333,39 @@ mod tests {
             file_path: "test.jsonl".to_string(),
         };
         assert_eq!(session.title(), Some("second-rename".to_string()));
+    }
+
+    fn session_from_lines(lines: &[&str]) -> ConversationSession {
+        ConversationSession {
+            session_id: "s1".to_string(),
+            entries: lines
+                .iter()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect(),
+            file_path: "s1.jsonl".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_title_prefers_latest_ai_title_over_first_prompt() {
+        let session = session_from_lines(&[
+            r#"{"type":"user","uuid":"1","message":{"content":"fable"}}"#,
+            r#"{"type":"ai-title","aiTitle":"早期标题","sessionId":"s1"}"#,
+            r#"{"type":"ai-title","aiTitle":"豆包PPT裁判评测Skill","sessionId":"s1"}"#,
+            r#"{"type":"ai-title","aiTitle":"  ","sessionId":"s1"}"#,
+        ]);
+        assert_eq!(session.title(), Some("豆包PPT裁判评测Skill".to_string()));
+        assert_eq!(session.prompt_title(), Some("fable".to_string()));
+    }
+
+    #[test]
+    fn test_custom_title_beats_ai_title() {
+        let session = session_from_lines(&[
+            r#"{"type":"user","uuid":"1","message":{"content":"fable"}}"#,
+            r#"{"type":"custom-title","customTitle":"renamed","sessionId":"s1"}"#,
+            r#"{"type":"ai-title","aiTitle":"later ai title","sessionId":"s1"}"#,
+        ]);
+        assert_eq!(session.title(), Some("renamed".to_string()));
     }
 
     #[test]

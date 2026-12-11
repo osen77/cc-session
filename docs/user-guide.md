@@ -575,6 +575,8 @@ ccs session keep <session-id>
 
 只靠工具输出命中的会话排在有消息命中的会话之后，文本输出标 `[T]`，JSON 中 `match_in` 为 `tool_output`。`show --around` 用同一套内容：关键词只在工具输出里时，锚定到产生该输出的那一轮，并附一行 `[Tool output] …`。
 
+**项目范围。** `search -p X` 和交互菜单里的项目内搜索，除了项目 X 本身，也会搜在 X 的子目录里开的会话。ccs 按会话所在的最深目录给项目命名，所以在 `ux-workspace/projects/ppt-optimization` 里开的会话归在 `ppt-optimization` 下。在 `ux-workspace` 里搜它也能搜到，交互结果会在括号里标出 `ppt-optimization`。home 目录和它的上级目录不参与扩展。会话列表、`list -p` 和项目计数仍按项目名精确划分。
+
 **结果数量。** `-n` 限制的是会话数（memory 文件同理），默认 10；每个会话最多展示 3 条命中，JSON 中 `match_count` 给出该会话的完整命中数（上限 20），`total_sessions` 给出命中会话总数。标题在 JSON 中截到 120 字。
 
 **调用方上下文。** 运行在 Claude Code 里时（有 `CLAUDE_CODE_SESSION_ID`），当前会话会排到最后并标 `(current)`。当前会话里有你刚输入的查询本身，它的内容也已经在上下文里了。当前项目的会话有小幅加分。当前项目按以下顺序确定：`-p` 指定的项目、当前会话所属项目、cwd 最近祖先目录对应的项目、cwd 目录名。`-p` 不区分大小写。
@@ -657,7 +659,13 @@ Session index cache 只是可重建的 advisory 加速层，不是会话历史�
 
 ### 会话标题
 
-会话标题取自第一条真实的用户消息。以下内容会被自动过滤：
+会话标题与 Claude Code 的 `/resume` 列表一致，按以下顺序取：
+
+1. 用 `rename` 设置的自定义标题
+2. Claude Code 自动生成的 AI 标题（取最新一次）
+3. 第一条真实的用户消息
+
+取第一条用户消息时，以下内容会被自动过滤：
 - IDE 自动发送的 `<ide_opened_file>` 标签
 - IDE 自动发送的 `<ide_selection>` 标签
 - 系统预热消息 `Warmup`

@@ -184,6 +184,62 @@ pub fn detect_current_project(
         .map(|s| s.project_name.clone())
 }
 
+/// Which sessions a search scoped to one project should cover.
+///
+/// A project's own sessions always match. Sessions recorded in a subdirectory of one
+/// of the project's working directories match too, so searching from a parent folder
+/// (e.g. `ux-workspace`) also finds work done in `ux-workspace/projects/ppt-optimization`,
+/// which ccs names after the deeper folder. The home directory and its ancestors never
+/// act as roots: a session started in `~` would otherwise pull in nearly everything.
+pub struct ProjectSearchScope {
+    project: String,
+    roots: Vec<Vec<String>>,
+}
+
+impl ProjectSearchScope {
+    pub fn new(sessions: &[SessionSummary], project: &str, home: Option<&Path>) -> Self {
+        let project = project.trim().to_string();
+        let home = home.map(|h| path_components(&h.to_string_lossy()));
+        let mut roots: Vec<Vec<String>> = Vec::new();
+        for session in sessions {
+            if !session.project_name.eq_ignore_ascii_case(&project) {
+                continue;
+            }
+            let Some(cwd) = session.cwd.as_deref() else {
+                continue;
+            };
+            let root = path_components(cwd);
+            let covers_home = home.as_ref().is_some_and(|home| home.starts_with(&root));
+            if !root.is_empty() && !covers_home && !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        Self { project, roots }
+    }
+
+    pub fn contains(&self, session: &SessionSummary) -> bool {
+        if session.project_name.eq_ignore_ascii_case(&self.project) {
+            return true;
+        }
+        let Some(cwd) = session.cwd.as_deref() else {
+            return false;
+        };
+        let cwd = path_components(cwd);
+        self.roots
+            .iter()
+            .any(|root| cwd.len() > root.len() && cwd.starts_with(root))
+    }
+}
+
+/// Path components split on both separators, so synced Windows cwds compare correctly
+/// on Unix hosts (and vice versa).
+fn path_components(path: &str) -> Vec<String> {
+    path.split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// One searchable message stored in the text index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexedMessage {
@@ -576,7 +632,48 @@ mod tests {
             last_activity: None,
             file_size: 0,
             has_custom_title: false,
+            first_prompt_title: None,
         }
+    }
+
+    #[test]
+    fn project_search_scope_includes_subdirectory_sessions() {
+        let sessions = vec![
+            summary("a", "ux-workspace", Some("/data/ux-workspace")),
+            summary(
+                "b",
+                "ppt-optimization",
+                Some("/data/ux-workspace/projects/ppt-optimization"),
+            ),
+            summary("c", "ux-workspace-old", Some("/data/ux-workspace-old")),
+            summary("d", "other", Some("/data/other")),
+            summary("e", "UX-Workspace", None),
+            summary("w", "ux-workspace", Some(r"C:\work\ux-workspace")),
+            summary("ws", "sub", Some(r"C:\work\ux-workspace\sub")),
+        ];
+        let scope = ProjectSearchScope::new(&sessions, "ux-workspace", None);
+        let hits: Vec<_> = sessions
+            .iter()
+            .filter(|s| scope.contains(s))
+            .map(|s| s.session_id.as_str())
+            .collect();
+        // A sibling sharing the name prefix and unrelated projects stay out;
+        // Windows cwds are split on backslashes.
+        assert_eq!(hits, vec!["a", "b", "e", "w", "ws"]);
+    }
+
+    #[test]
+    fn project_search_scope_never_roots_at_home_or_above() {
+        let sessions = vec![
+            summary("home", "mini", Some("/Users/mini")),
+            summary("nested", "work", Some("/Users/mini/work")),
+        ];
+        let scope = ProjectSearchScope::new(&sessions, "mini", Some(Path::new("/Users/mini")));
+        assert!(scope.contains(&sessions[0]));
+        assert!(!scope.contains(&sessions[1]));
+
+        let without_home = ProjectSearchScope::new(&sessions, "mini", None);
+        assert!(without_home.contains(&sessions[1]));
     }
 
     #[test]

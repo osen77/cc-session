@@ -788,7 +788,7 @@ pub fn handle_session_search(
         visibility,
         ..
     } = scan_all_session_summaries_with_report_mode(
-        project_filter,
+        None,
         source,
         MaintenanceScanMode::ObserveOnly,
     )?;
@@ -799,11 +799,21 @@ pub fn handle_session_search(
         all_sessions,
         &visibility,
         source,
-        project_filter,
+        None,
         true,
         !active_only,
         active_only,
     )?;
+    // `-p` covers the project plus sessions run in its subdirectories, which ccs
+    // names after the deeper folder.
+    if let Some(project) = project_filter {
+        let scope = crate::session_search::ProjectSearchScope::new(
+            &all_sessions,
+            project,
+            dirs::home_dir().as_deref(),
+        );
+        all_sessions.retain(|session| scope.contains(session));
+    }
     let search_started = Instant::now();
 
     // Caller context: the agent's own running session and the project it works in.
@@ -811,7 +821,11 @@ pub fn handle_session_search(
         .ok()
         .filter(|id| !id.is_empty());
     let current_project = match project_filter {
-        Some(_) => all_sessions.first().map(|s| s.project_name.clone()),
+        Some(project) => all_sessions
+            .iter()
+            .find(|s| s.project_name.eq_ignore_ascii_case(project.trim()))
+            .or(all_sessions.first())
+            .map(|s| s.project_name.clone()),
         None => crate::session_search::detect_current_project(
             &all_sessions,
             current_session_id.as_deref(),
