@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["TOOL_ROLE"],"enum":["KeywordPresence"],"fn":["detect_current_project"],"struct":["IndexedMessage","KeywordPrefilter","ProjectSearchScope","SearchTextIndex"]};
