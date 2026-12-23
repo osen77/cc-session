@@ -225,6 +225,10 @@ enum Commands {
         #[arg(long)]
         use_project_name_only: Option<bool>,
 
+        /// Skip session files larger than N MB (1-100, default: 10)
+        #[arg(long, value_name = "N")]
+        max_file_size_mb: Option<u64>,
+
         /// Show current configuration
         #[arg(long)]
         show: bool,
@@ -824,6 +828,9 @@ fn main() -> Result<()> {
         eprintln!("WARNING: {warning}");
     }
 
+    // Reports skipped files once, when the command ends.
+    let _skip_summary = session_diagnostics::SkipSummary;
+
     let command = resolve_command(cli.command);
 
     log::debug!("ccs started");
@@ -1094,6 +1101,7 @@ fn main() -> Result<()> {
             scm_backend,
             sync_subdirectory,
             use_project_name_only,
+            max_file_size_mb,
             show,
             interactive,
             wizard,
@@ -1108,6 +1116,7 @@ fn main() -> Result<()> {
                 || scm_backend.is_some()
                 || sync_subdirectory.is_some()
                 || use_project_name_only.is_some()
+                || max_file_size_mb.is_some()
                 || show
                 || interactive
                 || wizard;
@@ -1132,6 +1141,7 @@ fn main() -> Result<()> {
                     scm_backend,
                     sync_subdirectory,
                     use_project_name_only,
+                    max_file_size_mb,
                 )?;
             }
         }

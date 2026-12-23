@@ -1,10 +1,11 @@
 use anyhow::Error as AnyhowError;
 use regex::Regex;
 use serde::{ser::SerializeStruct, Serialize, Serializer};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::ErrorKind as IoErrorKind;
-use std::path::Path;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -463,6 +464,136 @@ pub(crate) fn legacy_io_warning_from_error(source: &str, operation: &str, error:
     );
 }
 
+/// Files one command skipped, keyed so that repeated or parallel scans of the
+/// same file count once. Details go to the debug log; the command reports each
+/// class as a single WARN through [`SkipSummary`].
+#[derive(Default)]
+struct SkipTally {
+    /// Path to size, plus the limit in force.
+    oversized: BTreeMap<PathBuf, u64>,
+    oversized_limit: u64,
+    /// Source-qualified session key to size.
+    recycled: BTreeMap<String, u64>,
+}
+
+impl SkipTally {
+    fn oversized_sessions_under(&self, root: &Path) -> usize {
+        self.oversized
+            .keys()
+            .filter_map(|path| path.strip_prefix(root).ok())
+            .filter(|relative| !is_subagent_transcript(relative))
+            .count()
+    }
+
+    fn oversized_summary(&self) -> Option<String> {
+        (!self.oversized.is_empty()).then(|| {
+            format!(
+                "跳过 {} 个超过 {} 的文件，共 {}；可用 `ccs config --max-file-size-mb <N>` 调整上限",
+                self.oversized.len(),
+                format_mb(self.oversized_limit),
+                format_mb(self.oversized.values().sum())
+            )
+        })
+    }
+
+    fn recycled_summary(&self) -> Option<String> {
+        (!self.recycled.is_empty()).then(|| {
+            format!(
+                "查询时跳过 {} 个无法读取的回收会话，共 {}",
+                self.recycled.len(),
+                format_mb(self.recycled.values().sum())
+            )
+        })
+    }
+}
+
+static SKIP_TALLY: Mutex<SkipTally> = Mutex::new(SkipTally {
+    oversized: BTreeMap::new(),
+    oversized_limit: 0,
+    recycled: BTreeMap::new(),
+});
+
+fn skip_tally() -> MutexGuard<'static, SkipTally> {
+    // Counters stay usable even if a panicking scan thread poisoned the lock.
+    SKIP_TALLY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Subagent transcripts belong to a main session and are not sessions of their own.
+fn is_subagent_transcript(relative: &Path) -> bool {
+    relative
+        .components()
+        .any(|part| part.as_os_str() == "subagents")
+        || relative
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("agent-"))
+}
+
+/// Format bytes as MB, without a decimal for whole numbers (`10 MB`, `1.5 MB`).
+pub(crate) fn format_mb(bytes: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    if bytes.is_multiple_of(MB) {
+        format!("{} MB", bytes / MB)
+    } else {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    }
+}
+
+/// Record a file excluded only because it exceeds the configured size limit.
+pub(crate) fn record_oversized_file(path: &Path, size: u64, limit: u64) {
+    let mut tally = skip_tally();
+    tally.oversized_limit = limit;
+    let first_seen = tally.oversized.insert(path.to_path_buf(), size).is_none();
+    drop(tally);
+    if first_seen {
+        log::debug!(
+            "Skipping file larger than max_file_size_bytes: {} ({size} bytes > {limit} bytes)",
+            path.display()
+        );
+    }
+}
+
+/// Record a recycled session that a query could not load.
+pub(crate) fn record_recycled_skip(session_key: String, size: u64, error: &AnyhowError) {
+    let path_hash = stable_path_hash(Path::new(&session_key));
+    if skip_tally().recycled.insert(session_key, size).is_none() {
+        log::debug!(
+            target: crate::logger::SCAN_DIAGNOSTICS_TARGET,
+            "recycled session entry skipped during query session_hash={path_hash} error_kind={}",
+            error_kind_label(error_kind_from_error(error))
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn recycled_skip_count_for_test(key_suffix: &str) -> usize {
+    skip_tally()
+        .recycled
+        .keys()
+        .filter(|key| key.ends_with(key_suffix))
+        .count()
+}
+
+/// Main sessions below `root` that this command skipped for exceeding the size limit.
+pub(crate) fn oversized_sessions_under(root: &Path) -> usize {
+    skip_tally().oversized_sessions_under(root)
+}
+
+/// Emits the per-command skip summaries when the command finishes, including
+/// when it fails.
+pub struct SkipSummary;
+
+impl Drop for SkipSummary {
+    fn drop(&mut self) {
+        let tally = std::mem::take(&mut *skip_tally());
+        if let Some(summary) = tally.oversized_summary() {
+            log::warn!("{summary}");
+        }
+        if let Some(summary) = tally.recycled_summary() {
+            log::warn!(target: crate::logger::SCAN_DIAGNOSTICS_TARGET, "{summary}");
+        }
+    }
+}
+
 fn format_warning_log(
     source: Option<&str>,
     operation: &str,
@@ -481,6 +612,52 @@ fn format_warning_log(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skip_tally_counts_each_file_once_and_separates_main_sessions() {
+        let mut tally = SkipTally {
+            oversized_limit: 10 << 20,
+            ..SkipTally::default()
+        };
+        assert!(tally.oversized_summary().is_none());
+        assert!(tally.recycled_summary().is_none());
+        for path in [
+            "/local/p/a.jsonl",
+            "/local/p/a.jsonl",
+            "/local/p/a/subagents/agent-1.jsonl",
+            "/local/p/agent-2.jsonl",
+            "/repo/p/a.jsonl",
+        ] {
+            tally.oversized.insert(path.into(), 11 << 20);
+        }
+        assert_eq!(tally.oversized_sessions_under(Path::new("/local")), 1);
+        assert_eq!(tally.oversized_sessions_under(Path::new("/other")), 0);
+        let summary = tally.oversized_summary().unwrap();
+        assert!(
+            summary.contains("跳过 4 个超过 10 MB 的文件，共 44 MB"),
+            "{summary}"
+        );
+        tally.recycled.insert("claude:a".into(), 1 << 19);
+        tally.recycled.insert("claude:a".into(), 1 << 19);
+        assert!(tally
+            .recycled_summary()
+            .unwrap()
+            .contains("1 个无法读取的回收会话，共 0.5 MB"));
+    }
+
+    #[test]
+    fn oversized_files_are_deduplicated_across_parallel_scans() {
+        use rayon::prelude::*;
+        let root = Path::new("/synthetic/parallel-oversized");
+        (0..400).into_par_iter().for_each(|index| {
+            record_oversized_file(
+                &root.join(format!("p/{}.jsonl", index % 4)),
+                11 << 20,
+                10 << 20,
+            );
+        });
+        assert_eq!(oversized_sessions_under(root), 4);
+    }
 
     #[test]
     fn legacy_walk_entry_helper_handles_real_walkdir_errors() {

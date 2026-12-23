@@ -200,28 +200,12 @@ pub(crate) fn suppression_for_remote(
     }
 }
 
-const MAX_RECYCLED_QUERY_WARNINGS: usize = 16;
-
-fn recycled_query_warning(count: &mut usize) {
-    if *count < MAX_RECYCLED_QUERY_WARNINGS {
-        log::warn!(
-            target: crate::logger::SCAN_DIAGNOSTICS_TARGET,
-            "recycled session entry skipped during query"
-        );
-    } else if *count == MAX_RECYCLED_QUERY_WARNINGS {
-        log::warn!(
-            target: crate::logger::SCAN_DIAGNOSTICS_TARGET,
-            "additional recycled session entries skipped during query"
-        );
-    }
-    *count = count.saturating_add(1);
-}
-
 /// Load parseable recycled sessions from trusted recycle final files.
 ///
 /// Only `Recycled` state entries are considered. Every final path is rebuilt below the
 /// trusted recycle root and must be a regular non-symlink file with the recorded fingerprint.
-/// A bad entry is isolated to a bounded warning and does not hide other valid recycled sessions.
+/// A bad entry is counted in the command's skip summary and does not hide other valid
+/// recycled sessions.
 pub(crate) fn load_recycled_summaries(
     roots: &MaintenanceRoots,
     state: &state::MaintenanceState,
@@ -244,13 +228,14 @@ pub(crate) fn load_recycled_summaries(
         .collect();
     entries.sort_by(|left, right| identity_key(&left.identity).cmp(&identity_key(&right.identity)));
 
-    let mut warnings = 0usize;
     let mut summaries = Vec::new();
     for entry in entries {
+        let mut size = 0;
         let result = (|| -> Result<SessionSummary> {
             let final_relative = recycle_relative_path(entry);
             let final_path = safe_join_within_root(&roots.recycle, &final_relative)?;
             validate_regular_candidate(&roots.recycle, &final_path)?;
+            size = fs::symlink_metadata(&final_path)?.len();
             let fingerprint = fingerprint_file(&final_path)?;
             if fingerprint.digest != entry.fingerprint {
                 anyhow::bail!("recycled file fingerprint mismatch")
@@ -295,7 +280,11 @@ pub(crate) fn load_recycled_summaries(
 
         match result {
             Ok(summary) => summaries.push(summary),
-            Err(_) => recycled_query_warning(&mut warnings),
+            Err(error) => crate::session_diagnostics::record_recycled_skip(
+                identity_key(&entry.identity),
+                size,
+                &error,
+            ),
         }
     }
 
@@ -1338,6 +1327,11 @@ mod tests {
         let state = store.load().unwrap();
         let summaries = load_recycled_summaries(&roots, &state, SessionSourceFilter::All).unwrap();
         assert!(summaries.is_empty());
+        load_recycled_summaries(&roots, &state, SessionSourceFilter::All).unwrap();
+        for id in ["cc-invalid", "cx-invalid", "om-invalid"] {
+            let count = crate::session_diagnostics::recycled_skip_count_for_test(id);
+            assert_eq!(count, 1, "{id}");
+        }
     }
 
     #[test]

@@ -82,6 +82,14 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
     println!("{}", "对话历史:".bold());
     let local_session_count = count_unique_sessions_in_roots(&local_roots, &filter)?;
     println!("  本地: {} 个会话", local_session_count.to_string().cyan());
+    let oversized = crate::session_diagnostics::oversized_sessions_under(&claude_dir);
+    if oversized > 0 {
+        println!(
+            "  未同步: {} 个会话超过 {}",
+            oversized.to_string().yellow(),
+            crate::session_diagnostics::format_mb(filter.max_file_size_bytes)
+        );
+    }
 
     let remote_projects_dir = state.sync_repo_path.join(&filter.sync_subdirectory);
     if remote_projects_dir.exists() {
