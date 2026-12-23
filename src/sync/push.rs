@@ -1740,7 +1740,7 @@ mod tests {
         // A file never seen here may be new from another device; only one that was synced
         // here before counts as deleted.
         let mut versions = MemoryVersions::blank();
-        let mut push = |versions: &mut MemoryVersions<'_>| {
+        let push = |versions: &mut MemoryVersions<'_>| {
             sync_auto_memory_directories(
                 &repo,
                 &projects,
