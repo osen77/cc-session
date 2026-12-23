@@ -327,37 +327,37 @@ impl<'a> SmartMerger<'a> {
         Ok(ordered)
     }
 
-    /// Merges non-UUID entries by timestamp, removing duplicates
+    /// Merges non-UUID entries by timestamp.
+    ///
+    /// Claude Code writes identical state lines (`mode`, `permission-mode`, ...) many
+    /// times in one session, so repeats within a side are real content. Entries are
+    /// matched by number of occurrences: every local entry is kept, and a remote entry
+    /// is added only when the remote has more copies of it. Collapsing repeats instead
+    /// would look like a rewrite of the local file and force a conflict copy.
     fn merge_by_timestamp(
         &mut self,
         local: &[ConversationEntry],
         remote: &[ConversationEntry],
     ) -> Vec<ConversationEntry> {
-        let mut all_entries = local.to_owned();
-        all_entries.extend(remote.to_owned());
-
-        // Sort by timestamp
-        all_entries.sort_by(|a, b| {
-            let a_ts = a.timestamp.as_ref();
-            let b_ts = b.timestamp.as_ref();
-            a_ts.cmp(&b_ts)
-        });
-
-        // Remove duplicates by comparing JSON representation
-        let mut seen = HashSet::new();
-        let mut unique_entries = Vec::new();
-
-        for entry in all_entries {
-            if let Ok(json) = serde_json::to_string(&entry) {
-                if seen.insert(json.clone()) {
-                    unique_entries.push(entry);
-                } else {
+        let mut local_copies: HashMap<String, usize> = HashMap::new();
+        for json in local.iter().filter_map(|e| serde_json::to_string(e).ok()) {
+            *local_copies.entry(json).or_default() += 1;
+        }
+        let mut merged = local.to_owned();
+        for entry in remote {
+            let Ok(json) = serde_json::to_string(entry) else {
+                continue;
+            };
+            match local_copies.get_mut(&json) {
+                Some(copies) if *copies > 0 => {
+                    *copies -= 1;
                     self.stats.duplicates_removed += 1;
                 }
+                _ => merged.push(entry.clone()),
             }
         }
-
-        unique_entries
+        merged.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+        merged
     }
 }
 
@@ -419,6 +419,30 @@ mod tests {
             custom_title: None,
             extra: serde_json::Value::Null,
         }
+    }
+
+    fn state_line(mode: &str) -> ConversationEntry {
+        serde_json::from_value(serde_json::json!({"type": "mode", "mode": mode})).unwrap()
+    }
+
+    #[test]
+    fn repeated_state_lines_are_matched_by_occurrence() {
+        let session = |modes: &[&str]| ConversationSession {
+            session_id: "s".to_string(),
+            entries: modes.iter().map(|mode| state_line(mode)).collect(),
+            file_path: "s.jsonl".to_string(),
+        };
+        let merged = |local: &[&str], remote: &[&str]| {
+            let result = merge_conversations(&session(local), &session(remote)).unwrap();
+            result
+                .merged_entries
+                .iter()
+                .map(|entry| entry.extra["mode"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(merged(&["a", "a", "b"], &["a"]), ["a", "a", "b"]);
+        assert_eq!(merged(&["a"], &["a", "a", "b"]), ["a", "a", "b"]);
+        assert_eq!(merged(&["a", "b"], &["a", "c"]), ["a", "b", "c"]);
     }
 
     #[test]

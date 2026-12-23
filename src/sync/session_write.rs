@@ -1,4 +1,5 @@
 use anyhow::{bail, Context, Result};
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
@@ -130,28 +131,28 @@ fn append_only_candidates(
     baseline: &ConversationSession,
     merged_entries: &[ConversationEntry],
 ) -> Result<Vec<ConversationEntry>> {
+    let mut by_uuid: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut by_key: HashMap<Vec<u8>, VecDeque<usize>> = HashMap::new();
+    for (index, entry) in merged_entries.iter().enumerate() {
+        match entry.uuid.as_deref() {
+            Some(uuid) => by_uuid.entry(uuid).or_default().push(index),
+            None => by_key.entry(entry_key(entry)?).or_default().push_back(index),
+        }
+    }
+
     let mut matched = vec![false; merged_entries.len()];
     for local_entry in &baseline.entries {
         let local_key = entry_key(local_entry)?;
         let match_index = if let Some(uuid) = local_entry.uuid.as_deref() {
-            let same_uuid = merged_entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.uuid.as_deref() == Some(uuid))
-                .collect::<Vec<_>>();
-            if same_uuid.len() != 1 || entry_key(same_uuid[0].1)? != local_key {
-                bail!("smart merge requires rewriting existing UUID entry {uuid}");
+            match by_uuid.get(uuid).map(Vec::as_slice) {
+                Some(&[index]) if entry_key(&merged_entries[index])? == local_key => index,
+                _ => bail!("smart merge requires rewriting existing UUID entry {uuid}"),
             }
-            same_uuid[0].0
         } else {
-            let mut found = None;
-            for (index, entry) in merged_entries.iter().enumerate() {
-                if !matched[index] && entry_key(entry)? == local_key {
-                    found = Some(index);
-                    break;
-                }
-            }
-            found.context("smart merge removes or rewrites an existing non-UUID entry")?
+            by_key
+                .get_mut(&local_key)
+                .and_then(VecDeque::pop_front)
+                .context("smart merge removes or rewrites an existing non-UUID entry")?
         };
         if matched[match_index] {
             bail!("smart merge duplicates an existing local entry identity");
@@ -170,34 +171,38 @@ fn current_allows_candidates(
     current: &ConversationSession,
     candidates: &[ConversationEntry],
 ) -> Result<Option<Vec<ConversationEntry>>> {
-    if current.session_id != baseline.session_id
-        || append_only_candidates(baseline, &current.entries).is_err()
-    {
+    if current.session_id != baseline.session_id {
         return Ok(None);
     }
+    // Entries written since the snapshot. A candidate without a UUID counts as already
+    // present only when it matches one of these; an equal line in the baseline was
+    // taken into account when the candidates were computed.
+    let Ok(written_since) = append_only_candidates(baseline, &current.entries) else {
+        return Ok(None);
+    };
+    let mut new_copies: HashMap<Vec<u8>, usize> = HashMap::new();
+    for entry in written_since.iter().filter(|entry| entry.uuid.is_none()) {
+        *new_copies.entry(entry_key(entry)?).or_default() += 1;
+    }
+    let current_by_uuid: HashMap<&str, &ConversationEntry> = current
+        .entries
+        .iter()
+        .filter_map(|entry| Some((entry.uuid.as_deref()?, entry)))
+        .collect();
+
     let mut append = Vec::new();
     for candidate in candidates {
+        let key = entry_key(candidate)?;
         if let Some(uuid) = candidate.uuid.as_deref() {
-            let existing = current
-                .entries
-                .iter()
-                .find(|entry| entry.uuid.as_deref() == Some(uuid));
-            match existing {
-                Some(entry) if entry_key(entry)? == entry_key(candidate)? => continue,
+            match current_by_uuid.get(uuid) {
+                Some(entry) if entry_key(entry)? == key => continue,
                 Some(_) => return Ok(None),
                 None => append.push(candidate.clone()),
             }
         } else {
-            let key = entry_key(candidate)?;
-            let mut exists = false;
-            for entry in &current.entries {
-                if entry.uuid.is_none() && entry_key(entry)? == key {
-                    exists = true;
-                    break;
-                }
-            }
-            if !exists {
-                append.push(candidate.clone());
+            match new_copies.get_mut(&key) {
+                Some(copies) if *copies > 0 => *copies -= 1,
+                _ => append.push(candidate.clone()),
             }
         }
     }
@@ -439,6 +444,42 @@ mod tests {
         assert!(contents.contains("\"uuid\":\"local\""));
         assert!(contents.contains("\"uuid\":\"concurrent\""));
         assert!(contents.contains("\"uuid\":\"remote\""));
+    }
+
+    #[test]
+    fn append_only_merge_handles_repeated_state_lines_from_both_devices() {
+        let root = tempfile::tempdir().unwrap();
+        let relative = Path::new("project/session.jsonl");
+        let target = root.path().join(relative);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let mode = r#"{"type":"mode","sessionId":"session","mode":"normal"}"#;
+        let user = |uuid: &str| format!(r#"{{"type":"user","uuid":"{uuid}","sessionId":"session"}}"#);
+        let text = |lines: &[&str]| lines.join("\n") + "\n";
+        let original = text(&[mode, &user("a"), mode]);
+        let remote = text(&[mode, &user("a"), mode, &user("b"), mode]);
+        std::fs::write(&target, &original).unwrap();
+
+        let pull = |remote: &str| {
+            let bytes = std::fs::read(&target).unwrap();
+            let baseline = SessionBaseline::from_snapshot(&target, "session", bytes).unwrap();
+            let local = ConversationSession::from_file(&target).unwrap();
+            let remote =
+                ConversationSession::from_bytes_with_report(remote.as_bytes(), &target).unwrap();
+            let merged = crate::merge::merge_conversations(&local, &remote.value).unwrap();
+            append_merged_entries_guarded(root.path(), relative, &baseline, &merged.merged_entries)
+                .unwrap()
+        };
+        assert!(matches!(
+            pull(&remote),
+            AppendSessionWriteOutcome::Written { entries_added: 2, .. }
+        ));
+        let contents = std::fs::read_to_string(&target).unwrap();
+        assert!(contents.starts_with(&original));
+        assert_eq!(contents.matches("\"mode\":").count(), 3);
+        // Converged: the same remote, and an older one, add nothing more.
+        assert_eq!(pull(&remote), AppendSessionWriteOutcome::Noop);
+        assert_eq!(pull(&original), AppendSessionWriteOutcome::Noop);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), contents);
     }
 
     #[test]
