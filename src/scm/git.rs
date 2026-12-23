@@ -4,7 +4,7 @@ use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use super::{PushError, RebaseOutcome, Scm};
+use super::{PushError, RebaseOutcome, Scm, SparseCheckout};
 use crate::BINARY_NAME;
 
 fn classify_push_stderr(stderr: &str) -> Option<PushError> {
@@ -127,6 +127,10 @@ impl GitScm {
 
     /// Clone a remote repository.
     pub fn clone(url: &str, path: &Path) -> Result<Self> {
+        Self::clone_with_args(url, path, &[])
+    }
+
+    pub(super) fn clone_with_args(url: &str, path: &Path, extra: &[&str]) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| {
                 format!("Failed to create parent directory for '{}'", path.display())
@@ -134,7 +138,9 @@ impl GitScm {
         }
 
         let output = Command::new("git")
-            .args(["clone", url, &path.to_string_lossy()])
+            .arg("clone")
+            .args(extra)
+            .args([url, &path.to_string_lossy()])
             .output()
             .context("Failed to run 'git clone'")?;
 
@@ -183,7 +189,11 @@ impl GitScm {
             .unwrap_or(false)
     }
 
-    fn run_git_output(&self, args: &[&str]) -> Result<Output> {
+    pub(super) fn workdir(&self) -> &Path {
+        &self.workdir
+    }
+
+    pub(super) fn run_git_output(&self, args: &[&str]) -> Result<Output> {
         Command::new("git")
             .args(args)
             .current_dir(&self.workdir)
@@ -325,11 +335,13 @@ impl Scm for GitScm {
     }
 
     fn pull(&self, remote: &str, branch: &str) -> Result<()> {
-        let output = Command::new("git")
-            .args(["pull", remote, branch])
-            .current_dir(&self.workdir)
-            .output()
-            .context("Failed to run 'git pull'")?;
+        // The merge summary diffs every changed file, which in a partial clone
+        // would download content of projects this device does not check out.
+        let output = if self.is_partial_clone() {
+            self.run_git_output(&["pull", "--no-stat", remote, branch])?
+        } else {
+            self.run_git_output(&["pull", remote, branch])?
+        };
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -345,6 +357,10 @@ impl Scm for GitScm {
 
     fn reset_soft(&self, commit: &str) -> Result<()> {
         self.run_git_ok(&["reset", "--soft", commit])
+    }
+
+    fn sparse(&self) -> Option<&dyn SparseCheckout> {
+        Some(self)
     }
 }
 

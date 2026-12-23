@@ -202,6 +202,36 @@ impl SessionSearchSettings {
     }
 }
 
+/// How much of the sync repository this device keeps checked out.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncScopeMode {
+    /// Every project.
+    #[default]
+    All,
+    /// Only projects that exist on this device, plus pinned ones.
+    Used,
+}
+
+/// On-demand sync settings. Local to this device: never part of device
+/// configuration sync.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncScopeSettings {
+    /// Which projects to keep checked out.
+    #[serde(default)]
+    pub mode: SyncScopeMode,
+
+    /// Projects to include even though this device does not have them.
+    #[serde(default)]
+    pub pinned: Vec<String>,
+}
+
+impl SyncScopeSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Sanitize device name: replace non-ASCII and special characters with `-`
 fn sanitize_device_name(name: &str) -> String {
     let sanitized: String = name
@@ -357,6 +387,10 @@ pub struct FilterConfig {
     /// Search preferences of this machine; never part of device configuration sync.
     #[serde(default, skip_serializing_if = "SessionSearchSettings::is_empty")]
     pub session_search: SessionSearchSettings,
+
+    /// Which projects this device keeps checked out (local-only).
+    #[serde(default, skip_serializing_if = "SyncScopeSettings::is_default")]
+    pub sync_scope: SyncScopeSettings,
 }
 
 fn default_lfs_patterns() -> Vec<String> {
@@ -403,6 +437,7 @@ impl Default for FilterConfig {
             auto_memory: AutoMemorySettings::default(),
             session_maintenance: SessionMaintenanceSettings::default(),
             session_search: SessionSearchSettings::default(),
+            sync_scope: SyncScopeSettings::default(),
         }
     }
 }
@@ -1194,6 +1229,20 @@ new_project_check = false
         };
 
         assert!(!config.should_include(&file));
+    }
+
+    #[test]
+    fn sync_scope_defaults_to_all_and_stays_out_of_untouched_configs() {
+        let old: FilterConfig = toml::from_str("exclude_attachments = true").unwrap();
+        assert_eq!(old.sync_scope, SyncScopeSettings::default());
+        assert_eq!(old.sync_scope.mode, SyncScopeMode::All);
+        assert!(!toml::to_string_pretty(&old).unwrap().contains("sync_scope"));
+
+        let used: FilterConfig =
+            toml::from_str("[sync_scope]\nmode = \"used\"\npinned = [\"a\"]").unwrap();
+        let used: FilterConfig = toml::from_str(&toml::to_string_pretty(&used).unwrap()).unwrap();
+        assert_eq!(used.sync_scope.mode, SyncScopeMode::Used);
+        assert_eq!(used.sync_scope.pinned, ["a"]);
     }
 
     #[test]

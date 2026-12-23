@@ -23,8 +23,8 @@ use crate::session_diagnostics::is_subagent_transcript;
 use crate::BINARY_NAME;
 
 use super::discovery::{
-    check_directory_structure_consistency, claude_projects_dir, discover_sessions_as,
-    find_colliding_projects, SessionDigest,
+    check_directory_names, check_directory_structure_consistency, claude_projects_dir,
+    discover_sessions_as, find_colliding_projects, SessionDigest,
 };
 use super::pull_guard::PullGuardRegistry;
 use super::state::SyncState;
@@ -685,6 +685,7 @@ pub fn push_history(
         let routing_stage = super::push_diagnostics::Stage::start("session_routing");
         // Mapping from local project dir -> sync repo project dir (for memory sync)
         let mut project_dir_to_sync: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let mut session_projects = std::collections::BTreeSet::new();
 
         // Closure to compute the relative path for a session, respecting use_project_name_only
         let compute_relative_path =
@@ -709,7 +710,9 @@ pub fn push_history(
                 let Some(std::path::Component::Normal(sync_project)) = relative.components().next() else {
                     anyhow::bail!("invalid sync project component");
                 };
-                crate::path_security::validate_project_component(sync_project.to_str().context("sync project is not UTF-8")?)?;
+                let project_name = sync_project.to_str().context("sync project is not UTF-8")?;
+                crate::path_security::validate_project_component(project_name)?;
+                session_projects.insert(project_name.to_string());
                 project_dir_to_sync.entry(root.logical_root).or_insert_with(|| PathBuf::from(sync_project));
             }
         }
@@ -726,6 +729,14 @@ pub fn push_history(
         };
         drop(memory_stage);
         let setup_stage = super::push_diagnostics::Stage::start("repository_setup");
+
+        // Must precede every repository read or write below: files outside a
+        // partial checkout look absent and would be overwritten in history.
+        super::scope::ensure_projects(repo.as_ref(), &state.sync_repo_path, &filter, || {
+            let mut projects = super::scope::local_projects(&filter)?;
+            projects.extend(session_projects);
+            Ok(projects)
+        })?;
 
         // Set up LFS if enabled
         if filter.enable_lfs {
@@ -750,8 +761,14 @@ pub fn push_history(
         }
         let projects_dir = validate_sync_projects_root(&state.sync_repo_path, &projects_dir)?;
         {
-            let structure_check =
-                check_directory_structure_consistency(&projects_dir, filter.use_project_name_only);
+            let structure_check = if super::scope::is_partial_checkout(repo.as_ref())? {
+                check_directory_names(
+                    super::scope::repo_projects(repo.as_ref(), &filter)?.into_keys(),
+                    filter.use_project_name_only,
+                )
+            } else {
+                check_directory_structure_consistency(&projects_dir, filter.use_project_name_only)
+            };
 
             if !structure_check.is_consistent {
                 if let Some(warning) = &structure_check.warning {

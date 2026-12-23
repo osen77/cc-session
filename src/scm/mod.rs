@@ -6,6 +6,7 @@
 mod git;
 mod hg;
 pub mod lfs;
+mod sparse;
 
 use anyhow::{anyhow, Error, Result};
 use std::path::Path;
@@ -30,6 +31,7 @@ pub enum RebaseOutcome {
 
 pub use git::GitScm;
 pub use hg::HgScm;
+pub use sparse::SparseCheckout;
 
 /// SCM backend types.
 ///
@@ -142,6 +144,11 @@ pub trait Scm: Send + Sync {
 
     /// Reset to a specific commit (soft reset - keeps working directory).
     fn reset_soft(&self, commit: &str) -> Result<()>;
+
+    /// Partial working-tree support, or `None` when the backend has none.
+    fn sparse(&self) -> Option<&dyn SparseCheckout> {
+        None
+    }
 }
 
 /// Check if a directory is a repository (Git or Mercurial).
@@ -173,6 +180,11 @@ pub fn init(path: &Path) -> Result<Box<dyn Scm>> {
 /// Clone a repository from a URL.
 pub fn clone(url: &str, path: &Path) -> Result<Box<dyn Scm>> {
     Ok(Box::new(GitScm::clone(url, path)?))
+}
+
+/// Clone a Git repository without file content, checking out only root files.
+pub fn clone_sparse(url: &str, path: &Path) -> Result<Box<dyn Scm>> {
+    Ok(Box::new(GitScm::clone_sparse(url, path)?))
 }
 
 /// Initialize a new repository with the specified backend.
