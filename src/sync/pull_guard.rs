@@ -101,6 +101,10 @@ impl PullGuardRegistry {
         Ok(())
     }
 
+    pub(crate) fn contains(&self, session_id: &str) -> bool {
+        self.state.entries.contains_key(session_id)
+    }
+
     pub(crate) fn suppresses_push(
         &self,
         session_id: &str,

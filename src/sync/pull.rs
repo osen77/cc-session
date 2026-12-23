@@ -170,7 +170,10 @@ fn clear_pending_suppression_after_outcome(
     }
 }
 
-use super::discovery::{claude_projects_dir, discover_sessions, warn_large_files};
+use super::discovery::{
+    claude_projects_dir, discover_sessions_as, warn_large_files, SessionDigest, SourceVersion,
+};
+use super::memory::{Changed, MemoryVersions};
 use super::state::SyncState;
 use super::MAX_CONVERSATIONS_TO_DISPLAY;
 
@@ -185,9 +188,28 @@ fn parse_snapshot_session(
     baseline.parse_session(&conflict.local_file, &conflict.session_id)
 }
 
+fn record_affected(
+    affected: &mut Vec<ConversationSummary>,
+    session: &SessionDigest,
+    relative: &Path,
+    operation: SyncOperation,
+) {
+    let relative = relative.to_string_lossy().to_string();
+    match ConversationSummary::new(
+        session.session_id.clone(),
+        relative.clone(),
+        session.latest_timestamp.clone(),
+        session.message_count,
+        operation,
+    ) {
+        Ok(summary) => affected.push(summary),
+        Err(error) => log::warn!("Failed to create summary for {relative}: {error}"),
+    }
+}
+
 fn revalidate_unchanged_session(
-    discovery_local: &ConversationSession,
-    remote: &ConversationSession,
+    discovery_local: &SessionDigest,
+    remote: &SessionDigest,
     local_root: &Path,
     relative: &Path,
 ) -> Result<bool> {
@@ -210,7 +232,7 @@ fn revalidate_unchanged_session(
         return Ok(false);
     }
     let current_hash = outcome.value.content_hash();
-    Ok(current_hash == discovery_local.content_hash() && current_hash == remote.content_hash())
+    Ok(current_hash == discovery_local.content_hash && current_hash == remote.content_hash)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,52 +278,32 @@ where
     )?))
 }
 
-fn propagate_tombstones(local_projects_root: &Path, registry: &TombstoneRegistry) -> Result<usize> {
-    validate_directory_root(local_projects_root)?;
+/// Delete the local copies of sessions the user deleted on another device.
+///
+/// A session with messages newer than its deletion was picked up again here and stays.
+fn propagate_tombstones(
+    roots: &[crate::project_roots::ResolvedProjectRoot],
+    registry: &TombstoneRegistry,
+) -> Result<usize> {
     let mut propagated = 0;
-    let entries = match fs::read_dir(local_projects_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error.into()),
-    };
-
-    for entry in entries {
-        let entry = entry?;
-        let local_project_dir = entry.path();
-        let metadata = fs::symlink_metadata(&local_project_dir)?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            log::warn!(
-                "Skipping unsafe local project while applying tombstones: {}",
-                local_project_dir.display()
-            );
-            continue;
-        }
-        if let Err(error) = validate_directory_candidate(local_projects_root, &local_project_dir) {
-            log::warn!(
-                "Skipping unsafe local project while applying tombstones: {}",
-                error
-            );
-            continue;
-        }
-
-        for file in fs::read_dir(&local_project_dir)? {
+    for root in roots {
+        for file in fs::read_dir(&root.physical_root)? {
             let file = file?;
             let file_name = file.file_name();
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            if !name.ends_with(".jsonl") {
-                continue;
-            }
-
-            let Some(session_id) =
-                crate::session_model::claude_session_id_from_path(Path::new(name))
+            let Some(session_id) = file_name
+                .to_str()
+                .filter(|name| name.ends_with(".jsonl"))
+                .and_then(|name| crate::session_model::claude_session_id_from_path(Path::new(name)))
             else {
                 continue;
             };
-            if !registry.contains(&session_id) {
+            let Some(record) = registry
+                .records
+                .iter()
+                .find(|record| record.session_id == session_id)
+            else {
                 continue;
-            }
+            };
 
             let file_path = file.path();
             let metadata = fs::symlink_metadata(&file_path)?;
@@ -312,25 +314,38 @@ fn propagate_tombstones(local_projects_root: &Path, registry: &TombstoneRegistry
                 );
                 continue;
             }
-            validate_regular_candidate(local_projects_root, &file_path)?;
-            let relative = file_path
-                .strip_prefix(local_projects_root)
-                .with_context(|| {
-                    format!(
-                        "local session path is outside projects root: {}",
-                        file_path.display()
-                    )
-                })?;
-            let candidate = safe_join_within_root(local_projects_root, relative)?;
-            validate_regular_candidate(local_projects_root, &candidate)?;
-            fs::remove_file(&candidate)
+            if continued_after(&file_path, &record.deleted_at) {
+                log::debug!("Keeping {session_id}: it was continued after its deletion");
+                continue;
+            }
+            validate_regular_candidate(&root.physical_root, &file_path)?;
+            fs::remove_file(&file_path)
                 .with_context(|| format!("failed to propagate tombstone for {session_id}"))?;
             propagated += 1;
-            log::debug!("Propagated remote deletion: {}", candidate.display());
+            log::debug!("Propagated remote deletion: {}", file_path.display());
         }
     }
-
     Ok(propagated)
+}
+
+/// Whether the session has messages from after `deleted_at`.
+fn continued_after(session: &Path, deleted_at: &str) -> bool {
+    let parse = |time: &str| chrono::DateTime::parse_from_rfc3339(time).ok();
+    let latest = ConversationSession::from_file(session)
+        .ok()
+        .and_then(|session| session.latest_timestamp());
+    match (latest.as_deref().and_then(parse), parse(deleted_at)) {
+        (Some(latest), Some(deleted)) => latest > deleted,
+        _ => false,
+    }
+}
+
+/// Outcome of bringing in memory files.
+#[derive(Debug, Default)]
+struct MemoryPull {
+    projects: Vec<String>,
+    /// Edited both here and on another device since the last sync; kept as they are here.
+    conflicts: Vec<PathBuf>,
 }
 
 fn sync_auto_memory_from_remote(
@@ -339,13 +354,19 @@ fn sync_auto_memory_from_remote(
     local_projects_root: &Path,
     use_project_name_only: bool,
     mappings: &[crate::project_roots::ProjectRootMapping],
-) -> Result<Vec<String>> {
+    versions: &mut MemoryVersions<'_>,
+) -> Result<MemoryPull> {
     validate_sync_projects_root(sync_repo_path, remote_projects_dir)?;
     if !mappings.iter().any(|mapping| mapping.project_dir == crate::project_roots::EXTERNAL_ROOT_PROJECT_DIR) {
         validate_directory_root(local_projects_root)?;
     }
     let local_roots = crate::project_roots::enumerate(local_projects_root, mappings)?;
-    let mut synced_projects = Vec::new();
+    let projects_by_name = if use_project_name_only {
+        super::discovery::local_projects_by_name(&local_roots)
+    } else {
+        HashMap::new()
+    };
+    let mut pulled = MemoryPull::default();
 
     for entry in fs::read_dir(remote_projects_dir)? {
         let entry = entry?;
@@ -387,11 +408,10 @@ fn sync_auto_memory_from_remote(
         validate_directory_candidate(remote_projects_dir, &remote_memory_path)?;
 
         let local_project_dir = if use_project_name_only {
-            super::discovery::find_mapped_local_project_by_name(
-                local_projects_root,
-                mappings,
-                &project_name,
-            )?
+            projects_by_name
+                .get(&project_name)
+                .filter(|matches| matches.len() == 1)
+                .map(|matches| matches[0].clone())
         } else {
             local_roots
                 .iter()
@@ -452,12 +472,35 @@ fn sync_auto_memory_from_remote(
             let (write_root, write_relative) =
                 crate::project_roots::file_boundary(local_projects_root, mappings, &relative)?;
             let destination = safe_join_within_root(&write_root, &write_relative)?;
-            fs::copy(&source, &destination)?;
+            let shared = memory_relative.join(memory_entry.file_name());
+            let content = fs::read(&source)?;
+            let changed = match fs::read(&destination) {
+                Ok(local) => versions.changed(&shared, &local, &content)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if versions.had(&shared, Some(&content)) {
+                        continue; // deleted here; the next push deletes it there
+                    }
+                    Changed::Repository
+                }
+                Err(error) => return Err(error.into()),
+            };
+            match changed {
+                Changed::Neither => versions.agree(&shared, &content),
+                Changed::Repository => {
+                    fs::write(&destination, &content)?;
+                    versions.agree(&shared, &content);
+                }
+                Changed::Local => {}
+                Changed::Both => {
+                    versions.agree(&shared, &content);
+                    pulled.conflicts.push(shared);
+                }
+            }
         }
-        synced_projects.push(project_name);
+        pulled.projects.push(project_name);
     }
 
-    Ok(synced_projects)
+    Ok(pulled)
 }
 
 #[test]
@@ -475,8 +518,8 @@ fn creator_memory_does_not_match_skill_creator_suffix() {
     fs::write(creator.join("session.jsonl"), r#"{"type":"user","sessionId":"creator","cwd":"/Volumes/Data/Projects/creator","message":{"role":"user","content":"hello"}}"#).unwrap();
     fs::write(skill.join("session.jsonl"), r#"{"type":"user","sessionId":"skill","cwd":"/plugins/skill-creator","message":{"role":"user","content":"hello"}}"#).unwrap();
     fs::write(remote_memory.join("MEMORY.md"), b"isolated recovery marker").unwrap();
-    let synced = sync_auto_memory_from_remote(&repo, &projects, &local, true, &[]).unwrap();
-    assert_eq!(synced, vec!["creator"]);
+    let synced = sync_auto_memory_from_remote(&repo, &projects, &local, true, &[], &mut MemoryVersions::blank()).unwrap();
+    assert_eq!(synced.projects, vec!["creator"]);
     assert_eq!(
         fs::read(creator.join("memory/MEMORY.md")).unwrap(),
         b"isolated recovery marker"
@@ -522,7 +565,7 @@ pub fn pull_history(
     if filter.external_projects_root.is_none() {
         validate_directory_root(&claude_dir)?;
     }
-    crate::project_roots::enumerate(&claude_dir, &root_mappings)?;
+    let roots = crate::project_roots::enumerate(&claude_dir, &root_mappings)?;
 
     // Get the current branch name for operation record
     let branch_name = branch
@@ -554,12 +597,13 @@ pub fn pull_history(
     // ============================================================================
     // Before discovering local sessions, check if the sync repo has any
     // registered tombstones that we haven't applied locally yet.
-    match TombstoneRegistry::load(&state.sync_repo_path) {
+    let tombstones = TombstoneRegistry::load(&state.sync_repo_path);
+    match &tombstones {
         Ok(registry) if !registry.is_empty() => {
             if verbosity != VerbosityLevel::Quiet {
                 println!("  {} tombstones...", "Checking".cyan());
             }
-            let propagated_deletes = propagate_tombstones(&claude_dir, &registry)?;
+            let propagated_deletes = propagate_tombstones(&roots, registry)?;
             if propagated_deletes > 0 && verbosity != VerbosityLevel::Quiet {
                 println!(
                     "  {} Propagated {} intentional deletion(s) from other devices",
@@ -576,7 +620,8 @@ pub fn pull_history(
 
     // Discover local sessions.
     println!("  {} local sessions...", "Discovering".cyan());
-    let local_sessions = super::discovery::discover_local_sessions(&claude_dir, &filter, false)?;
+    let local_sessions: Vec<SessionDigest> =
+        super::discovery::discover_local_sessions_in_roots(&roots, &filter, false)?;
     println!(
         "  {} {} local sessions",
         "Found".green(),
@@ -585,9 +630,24 @@ pub fn pull_history(
 
     // Discover remote sessions
     let remote_projects_dir = state.sync_repo_path.join(&filter.sync_subdirectory);
+    // Nothing has been pushed to a brand new repository yet.
+    fs::create_dir_all(&remote_projects_dir).context("无法创建同步仓库的项目目录")?;
     validate_sync_projects_root(&state.sync_repo_path, &remote_projects_dir)?;
     println!("  {} remote sessions...", "Discovering".cyan());
-    let discovered_remote_sessions = discover_sessions(&remote_projects_dir, &filter)?;
+    let mut discovered_remote_sessions: Vec<SessionDigest> =
+        discover_sessions_as(&remote_projects_dir, &filter)?;
+    if let Ok(registry) = &tombstones {
+        // Files of deleted sessions can linger in the repository. Bringing them back
+        // would only have them deleted again by the next pull.
+        let local_ids: HashSet<&str> = local_sessions
+            .iter()
+            .map(|session| session.session_id.as_str())
+            .collect();
+        discovered_remote_sessions.retain(|session| {
+            local_ids.contains(session.session_id.as_str())
+                || !registry.contains(&session.session_id)
+        });
+    }
     let maintenance_store = ConfigManager::config_dir().ok().map(|config_dir| {
         crate::session_maintenance::state::StateStore::from_config_dir(&config_dir)
     });
@@ -670,16 +730,13 @@ pub fn pull_history(
         "Found".green(),
         remote_sessions.len()
     );
-    let remote_revisions: HashMap<String, (PathBuf, String)> = remote_sessions
+    let remote_paths: HashMap<String, PathBuf> = remote_sessions
         .iter()
         .map(|session| {
-            let path = Path::new(&session.file_path);
-            let relative = path
+            let relative = Path::new(&session.file_path)
                 .strip_prefix(&remote_projects_dir)
-                .context("remote session is outside sync projects root")?
-                .to_path_buf();
-            let fingerprint = fingerprint_file(path)?.digest;
-            Ok((session.session_id.clone(), (relative, fingerprint)))
+                .context("remote session is outside sync projects root")?;
+            Ok((session.session_id.clone(), relative.to_path_buf()))
         })
         .collect::<Result<_>>()?;
     if suppressed_remote_count > 0 && verbosity != VerbosityLevel::Quiet {
@@ -698,7 +755,7 @@ pub fn pull_history(
         println!("  {} conflicts...", "Detecting".cyan());
     }
     let mut detector = ConflictDetector::new();
-    detector.detect(&local_sessions, &remote_sessions);
+    detector.detect_digests(&local_sessions, &remote_sessions);
 
     // ============================================================================
     // SHOW SUMMARY AND INTERACTIVE CONFIRMATION
@@ -725,7 +782,7 @@ pub fn pull_history(
                 "  {}. {} ({} messages)",
                 idx + 1,
                 relative_path.display(),
-                session.message_count()
+                session.message_count
             );
         }
         if remote_sessions.len() > 20 {
@@ -775,15 +832,19 @@ pub fn pull_history(
             .map(|conflict| conflict.local_file.clone())
             .collect();
         warn_large_files(&conflicting_file_paths);
-        let snapshot = Snapshot::create(OperationType::Pull, conflicting_file_paths.iter(), None)
-            .context("Failed to create snapshot before pull")?;
+        let mut snapshot =
+            Snapshot::create(OperationType::Pull, conflicting_file_paths.iter(), None)
+                .context("Failed to create snapshot before pull")?;
+        let path = snapshot
+            .save_to_disk(None)
+            .context("Failed to save snapshot to disk")?;
         for conflict in detector.conflicts() {
             let key = conflict.local_file.to_string_lossy();
-            if let Some(bytes) = snapshot.files.get(key.as_ref()) {
+            if let Some(bytes) = snapshot.files.remove(key.as_ref()) {
                 match SessionBaseline::from_snapshot(
                     &conflict.local_file,
                     &conflict.session_id,
-                    bytes.clone(),
+                    bytes,
                 ) {
                     Ok(baseline) => {
                         conflict_baselines.insert(conflict.session_id.clone(), baseline);
@@ -801,9 +862,6 @@ pub fn pull_history(
                 );
             }
         }
-        let path = snapshot
-            .save_to_disk(None)
-            .context("Failed to save snapshot to disk")?;
         if verbosity != VerbosityLevel::Quiet {
             println!(
                 "  {} Snapshot created: {} ({} files)",
@@ -844,14 +902,11 @@ pub fn pull_history(
         // ============================================================================
         println!("  {} smart merge...", "Attempting".cyan());
 
-        let remote_map: HashMap<_, _> = remote_sessions
-            .iter()
-            .map(|session| (session.session_id.clone(), session))
-            .collect();
-
         let mut smart_merge_success_count = 0;
         let mut smart_merge_failed_conflicts = Vec::new();
+        // Transcripts of the conflicts that could not be merged, for the fallback.
         let mut baseline_sessions = HashMap::new();
+        let mut fallback_remotes: Vec<ConversationSession> = Vec::new();
 
         for conflict in detector.conflicts_mut() {
             let identity = SessionIdentity {
@@ -904,15 +959,14 @@ pub fn pull_history(
                     continue;
                 }
             };
-            baseline_sessions.insert(conflict.session_id.clone(), baseline_session.clone());
-            let Some(remote_session) = remote_map.get(&conflict.session_id) else {
-                continue;
-            };
+            let remote_session = ConversationSession::from_file(&conflict.remote_file)
+                .context("Failed to read the remote side of a conflict")?;
+            let already_failed = smart_merge_failed_conflicts.len();
 
-            match conflict.try_smart_merge(&baseline_session, remote_session) {
+            match conflict.try_smart_merge(&baseline_session, &remote_session) {
                 Ok(()) => {
                     let crate::conflict::ConflictResolution::SmartMerge {
-                        ref merged_entries,
+                        ref mut merged_entries,
                         ref stats,
                     } = conflict.resolution
                     else {
@@ -920,7 +974,8 @@ pub fn pull_history(
                     };
                     let merged_session = ConversationSession {
                         session_id: conflict.session_id.clone(),
-                        entries: merged_entries.clone(),
+                        // Only the statistics are reported afterwards.
+                        entries: std::mem::take(merged_entries),
                         file_path: conflict.local_file.to_string_lossy().to_string(),
                     };
                     let local_relative = conflict
@@ -1051,6 +1106,10 @@ pub fn pull_history(
                     smart_merge_failed_conflicts.push(conflict.clone());
                 }
             }
+            if smart_merge_failed_conflicts.len() > already_failed {
+                baseline_sessions.insert(conflict.session_id.clone(), baseline_session);
+                fallback_remotes.push(remote_session);
+            }
         }
 
         println!(
@@ -1078,6 +1137,10 @@ pub fn pull_history(
                     .iter()
                     .map(|(session_id, session)| (session_id.clone(), session))
                     .collect();
+                let remote_map: HashMap<_, _> = fallback_remotes
+                    .iter()
+                    .map(|session| (session.session_id.clone(), session))
+                    .collect();
                 crate::interactive_conflict::resolve_conflicts_interactive_with_sessions(
                     &mut smart_merge_failed_conflicts,
                     Some(&baseline_map),
@@ -1095,7 +1158,7 @@ pub fn pull_history(
 
             let applied = match crate::interactive_conflict::apply_resolutions_guarded(
                 &resolution_result,
-                &remote_sessions,
+                &fallback_remotes,
                 &claude_dir,
                 &remote_projects_dir,
                 &conflict_baselines,
@@ -1199,8 +1262,8 @@ pub fn pull_history(
                 match ConversationSummary::new(
                     session.session_id.clone(),
                     relative_path.clone(),
-                    session.latest_timestamp(),
-                    session.message_count(),
+                    session.latest_timestamp.clone(),
+                    session.message_count,
                     SyncOperation::Conflict,
                 ) {
                     Ok(summary) => affected_conversations.push(summary),
@@ -1236,14 +1299,21 @@ pub fn pull_history(
     let mut unchanged_count = 0;
     let mut skipped_no_local_match = 0;
     let mut skipped_existing_target = 0;
+    // Present locally, but left out by this device's own filters.
+    let mut filtered_out: HashMap<String, String> = HashMap::new();
+    let conflicting: HashSet<&str> = detector
+        .conflicts()
+        .iter()
+        .map(|conflict| conflict.session_id.as_str())
+        .collect();
+    let projects_by_name = if filter.use_project_name_only {
+        super::discovery::local_projects_by_name(&roots)
+    } else {
+        HashMap::new()
+    };
 
     for remote_session in &remote_sessions {
-        // Skip if conflicts were detected
-        if detector
-            .conflicts()
-            .iter()
-            .any(|c| c.session_id == remote_session.session_id)
-        {
+        if conflicting.contains(remote_session.session_id.as_str()) {
             continue;
         }
 
@@ -1260,13 +1330,12 @@ pub fn pull_history(
                 .unwrap_or("unknown");
             validate_project_component(project_name)?;
 
-            let mut local_matches = super::discovery::find_mapped_local_projects_by_name(
-                &claude_dir,
-                &root_mappings,
-                project_name,
-            )?;
+            let local_matches = projects_by_name
+                .get(project_name)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             let ambiguous = local_matches.len() > 1;
-            let local_project_dir = if ambiguous { None } else { local_matches.pop() };
+            let local_project_dir = local_matches.first().filter(|_| !ambiguous);
             let Some(local_project_dir) = local_project_dir else {
                 log::debug!(
                     "No matching local project found for '{}', skipping",
@@ -1293,8 +1362,6 @@ pub fn pull_history(
                 );
                 continue;
             };
-            crate::project_roots::resolve(&claude_dir, &root_mappings, &local_project_dir)?;
-
             let Some(filename) = remote_relative.file_name() else {
                 log::warn!(
                     "Could not extract filename from remote path: {:?}",
@@ -1327,6 +1394,49 @@ pub fn pull_history(
                 .context("remote session is outside the sync projects root")?
                 .to_path_buf()
         };
+        // Determine operation type based on local state
+        let operation = if let Some(local) = local_map.get(&remote_session.session_id) {
+            if local.content_hash == remote_session.content_hash {
+                SyncOperation::Unchanged
+            } else {
+                SyncOperation::Modified
+            }
+        } else {
+            SyncOperation::Added
+        };
+
+        // Nothing was written since discovery, so the comparison still holds.
+        let verified_unchanged = operation == SyncOperation::Unchanged
+            && local_map
+                .get(&remote_session.session_id)
+                .is_some_and(|local| {
+                    let path = claude_dir.join(&relative_path_for_tracking);
+                    Path::new(&local.file_path) == path
+                        && local.source.is_some()
+                        && local.source == SourceVersion::of(&path)
+                });
+        if verified_unchanged {
+            unchanged_count += 1;
+            completed_sessions.insert(remote_session.session_id.clone());
+            incomplete_reasons.remove(&remote_session.session_id);
+            clear_pending_suppression_after_outcome(
+                maintenance_store.as_ref(),
+                &pending_suppression_clears,
+                &SessionIdentity {
+                    source: SessionSource::Claude,
+                    session_id: remote_session.session_id.clone(),
+                },
+                SuppressionApplyOutcome::Unchanged,
+            );
+            record_affected(
+                &mut affected_conversations,
+                remote_session,
+                &relative_path_for_tracking,
+                operation,
+            );
+            continue;
+        }
+
         let (write_root, write_relative) = crate::project_roots::file_boundary(
             &claude_dir,
             &root_mappings,
@@ -1351,36 +1461,28 @@ pub fn pull_history(
             continue;
         }
 
-        // Determine operation type based on local state
-        let operation = if let Some(local) = local_map.get(&remote_session.session_id) {
-            if local.content_hash() == remote_session.content_hash() {
-                SyncOperation::Unchanged
-            } else {
-                SyncOperation::Modified
-            }
-        } else {
-            SyncOperation::Added
-        };
-
         // A remote-only discovery result does not prove the destination is absent:
         // local filtering or parse errors may have hidden a physical file. Never
         // replace such a file through the Added path.
         if operation == SyncOperation::Added {
-            let (write_root, write_relative) = crate::project_roots::file_boundary(
-                &claude_dir,
-                &root_mappings,
-                &relative_path_for_tracking,
-            )?;
-            match write_added_session_without_overwrite(
-                remote_session,
-                &write_root,
-                &write_relative,
-            ) {
+            match ConversationSession::from_file(&remote_session.file_path).and_then(|session| {
+                write_added_session_without_overwrite(&session, &write_root, &write_relative)
+            }) {
                 Ok(AddedSessionWriteOutcome::Written(_)) => {
                     added_count += 1;
                     merged_count += 1;
                     completed_sessions.insert(remote_session.session_id.clone());
                     incomplete_reasons.remove(&remote_session.session_id);
+                }
+                Ok(AddedSessionWriteOutcome::SkippedExisting(_))
+                    if !filter.should_include(&claude_dir.join(&relative_path_for_tracking)) =>
+                {
+                    // Working as configured. Its repository copy stays protected.
+                    filtered_out.insert(
+                        remote_session.session_id.clone(),
+                        "local copy is excluded by this device's filters".to_string(),
+                    );
+                    continue;
                 }
                 Ok(AddedSessionWriteOutcome::SkippedExisting(destination)) => {
                     log::warn!(
@@ -1453,11 +1555,6 @@ pub fn pull_history(
             let Some(discovery_local) = local_map.get(&remote_session.session_id) else {
                 unreachable!("Unchanged session must have a discovery baseline")
             };
-            let (write_root, write_relative) = crate::project_roots::file_boundary(
-                &claude_dir,
-                &root_mappings,
-                &relative_path_for_tracking,
-            )?;
             if !revalidate_unchanged_session(
                 discovery_local,
                 remote_session,
@@ -1502,44 +1599,43 @@ pub fn pull_history(
         );
 
         // Track all sessions (including unchanged) in affected conversations
-        let relative_path_str = relative_path_for_tracking.to_string_lossy().to_string();
-        match ConversationSummary::new(
-            remote_session.session_id.clone(),
-            relative_path_str.clone(),
-            remote_session.latest_timestamp(),
-            remote_session.message_count(),
+        record_affected(
+            &mut affected_conversations,
+            remote_session,
+            &relative_path_for_tracking,
             operation,
-        ) {
-            Ok(summary) => affected_conversations.push(summary),
-            Err(e) => log::warn!("Failed to create summary for {}: {}", relative_path_str, e),
-        }
+        );
     }
 
     println!("  {} Merged {} sessions", "✓".green(), merged_count);
 
-    let protected_entries = incomplete_reasons
-        .iter()
-        .filter_map(|(session_id, reason)| {
-            remote_revisions
-                .get(session_id)
-                .map(|(relative, fingerprint)| PullGuardEntry {
-                    session_id: session_id.clone(),
-                    remote_relative_path: relative.clone(),
-                    remote_fingerprint: fingerprint.clone(),
-                    reason: reason.clone(),
-                })
-        })
-        .collect::<Vec<_>>();
-    let completed_entries = completed_sessions
-        .iter()
-        .filter_map(|session_id| {
-            remote_revisions
-                .get(session_id)
-                .map(|(relative, fingerprint)| {
-                    (session_id.clone(), relative.clone(), fingerprint.clone())
-                })
-        })
-        .collect::<Vec<_>>();
+    // Fingerprints are only needed for guarded sessions. The repository lock is still
+    // held, so the files are the ones compared above.
+    let guard = PullGuardRegistry::load()?;
+    let revision = |session_id: &String| -> Result<Option<(PathBuf, String)>> {
+        let Some(relative) = remote_paths.get(session_id) else {
+            return Ok(None);
+        };
+        let digest = fingerprint_file(&remote_projects_dir.join(relative))?.digest;
+        Ok(Some((relative.clone(), digest)))
+    };
+    let mut protected_entries = Vec::new();
+    for (session_id, reason) in incomplete_reasons.iter().chain(&filtered_out) {
+        if let Some((remote_relative_path, remote_fingerprint)) = revision(session_id)? {
+            protected_entries.push(PullGuardEntry {
+                session_id: session_id.clone(),
+                remote_relative_path,
+                remote_fingerprint,
+                reason: reason.clone(),
+            });
+        }
+    }
+    let mut completed_entries = Vec::new();
+    for session_id in completed_sessions.iter().filter(|id| guard.contains(id)) {
+        if let Some((relative, fingerprint)) = revision(session_id)? {
+            completed_entries.push((session_id.clone(), relative, fingerprint));
+        }
+    }
     PullGuardRegistry::reconcile(protected_entries, completed_entries)?;
 
     // ============================================================================
@@ -1589,6 +1685,13 @@ pub fn pull_history(
             "  {} Skipped (no local match): {}",
             "!".yellow(),
             skipped_no_local_match
+        );
+    }
+    if !filtered_out.is_empty() {
+        println!(
+            "  {} Skipped (excluded by local filters): {}",
+            "•".dimmed(),
+            filtered_out.len()
         );
     }
     if skipped_existing_target > 0 {
@@ -1684,19 +1787,29 @@ pub fn pull_history(
     if filter.auto_memory.enabled {
         println!("  {} auto memory directories...", "Syncing".cyan());
 
-        let synced_projects = sync_auto_memory_from_remote(
+        let mut versions = MemoryVersions::load(repo.as_ref(), &filter.sync_subdirectory)?;
+        let pulled = sync_auto_memory_from_remote(
             &state.sync_repo_path,
             &remote_projects_dir,
             &claude_dir,
             filter.use_project_name_only,
             &root_mappings,
+            &mut versions,
         )?;
+        versions.save()?;
+        for path in &pulled.conflicts {
+            println!(
+                "  {} {} 在两台设备上都改过，保留本机版本；另一份可在同步仓库的 git 历史里找到",
+                "!".yellow(),
+                path.display()
+            );
+        }
         if verbosity == VerbosityLevel::Verbose {
-            for project_name in &synced_projects {
+            for project_name in &pulled.projects {
                 println!("    {} {}/memory", "←".cyan(), project_name);
             }
         }
-        let synced_count = synced_projects.len();
+        let synced_count = pulled.projects.len();
 
         if verbosity != VerbosityLevel::Quiet {
             println!(
@@ -2154,8 +2267,10 @@ mod tests {
             ..FilterConfig::default()
         };
 
-        assert!(discover_sessions(&local_root, &filter).unwrap().is_empty());
-        let remote_session = discover_sessions(&remote_root, &filter)
+        assert!(crate::sync::discovery::discover_sessions(&local_root, &filter)
+            .unwrap()
+            .is_empty());
+        let remote_session = crate::sync::discovery::discover_sessions(&remote_root, &filter)
             .unwrap()
             .pop()
             .unwrap();
@@ -2294,7 +2409,10 @@ mod tests {
         let mut registry = TombstoneRegistry::default();
         registry.add(tombstone_record("session-abc-id"));
 
-        assert_eq!(propagate_tombstones(&local_root, &registry).unwrap(), 1);
+        assert_eq!(propagate_tombstones(
+            &crate::project_roots::enumerate(&local_root, &[]).unwrap(),
+            &registry
+        ).unwrap(), 1);
         assert!(!local_file.exists());
     }
 
@@ -2330,8 +2448,9 @@ mod tests {
 
             let mut registry = TombstoneRegistry::default();
             registry.add(tombstone_record("abc-id"));
-            let result = propagate_tombstones(&local_root, &registry);
-            if mode == "root" {
+            let result = crate::project_roots::enumerate(&local_root, &[])
+                .and_then(|roots| propagate_tombstones(&roots, &registry));
+            if mode != "file" {
                 assert!(result.is_err());
             } else {
                 assert_eq!(result.unwrap(), 0);
@@ -2353,9 +2472,9 @@ mod tests {
         fs::write(remote_memory.join("note.md"), b"remote memory").unwrap();
 
         let synced =
-            sync_auto_memory_from_remote(&repo, &remote_projects, &local_projects, false, &[])
+            sync_auto_memory_from_remote(&repo, &remote_projects, &local_projects, false, &[], &mut MemoryVersions::blank())
                 .unwrap();
-        assert_eq!(synced, vec!["project"]);
+        assert_eq!(synced.projects, vec!["project"]);
         assert_eq!(
             fs::read(local_project.join("memory/note.md")).unwrap(),
             b"remote memory"
@@ -2429,7 +2548,7 @@ mod tests {
             }
 
             assert!(
-                sync_auto_memory_from_remote(&repo, &remote_projects, &local_projects, false, &[])
+                sync_auto_memory_from_remote(&repo, &remote_projects, &local_projects, false, &[], &mut MemoryVersions::blank())
                     .is_err(),
                 "mode={mode}"
             );
@@ -2538,7 +2657,12 @@ mod tests {
         .unwrap();
 
         assert!(
-            !revalidate_unchanged_session(&discovery, &remote, root.path(), relative,).unwrap()
+            !revalidate_unchanged_session(
+                &discovery.into(),
+                &remote.into(),
+                root.path(),
+                relative,
+            ).unwrap()
         );
     }
     #[test]

@@ -8,7 +8,7 @@ use walkdir::WalkDir;
 use crate::filter::FilterConfig;
 use crate::parser::ConversationSession;
 use crate::path_security::{
-    validate_directory_candidate, validate_directory_root, validate_regular_candidate,
+    validate_directory_root, validate_regular_candidate,
 };
 use crate::session_diagnostics::{is_subagent_transcript, legacy_walk_entry};
 
@@ -26,6 +26,34 @@ pub(crate) trait DiscoveredSession {
     fn session_id(&self) -> &str;
     fn file_path(&self) -> &str;
     fn message_count(&self) -> usize;
+    /// Record the version of the file this session was parsed from.
+    fn set_source(&mut self, _source: Option<SourceVersion>) {}
+}
+
+/// Version of a file that parsed without a malformed line.
+///
+/// Claude Code only appends, so an unchanged length and time mean unchanged content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceVersion {
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+impl SourceVersion {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let metadata = fs::symlink_metadata(path).ok()?;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+        })
+    }
+}
+
+/// Parse a session, noting the file version before reading it.
+fn parse_with_source(path: &Path) -> Result<(ConversationSession, Option<SourceVersion>)> {
+    let source = SourceVersion::of(path);
+    let outcome = ConversationSession::from_file_with_report(path)?;
+    Ok((outcome.value, source.filter(|_| outcome.malformed_lines == 0)))
 }
 
 impl DiscoveredSession for ConversationSession {
@@ -40,7 +68,7 @@ impl DiscoveredSession for ConversationSession {
     }
 }
 
-/// The facts push needs to compare a session, without its transcript in memory.
+/// The facts push and pull need to compare a session, without its transcript in memory.
 ///
 /// Holding every parsed transcript at once took more than 10 GB on a real history;
 /// only the few sessions that changed are parsed again for writing.
@@ -52,11 +80,14 @@ pub(crate) struct SessionDigest {
     pub(crate) message_count: usize,
     pub(crate) latest_timestamp: Option<String>,
     pub(crate) content_hash: String,
+    /// Set when the file parsed completely, to recognize it as unchanged later.
+    pub(crate) source: Option<SourceVersion>,
 }
 
 impl From<ConversationSession> for SessionDigest {
     fn from(session: ConversationSession) -> Self {
         Self {
+            source: None,
             project_name: session.project_name().map(str::to_string),
             message_count: session.message_count(),
             latest_timestamp: session.latest_timestamp(),
@@ -77,11 +108,14 @@ impl DiscoveredSession for SessionDigest {
     fn message_count(&self) -> usize {
         self.message_count
     }
+    fn set_source(&mut self, source: Option<SourceVersion>) {
+        self.source = source;
+    }
 }
 
 /// Keep one entry per session ID: the canonical `<session_id>.jsonl` wins over
 /// KeepBoth/conflict copies, then the entry with more messages, then the first seen.
-fn dedup_sessions<T: DiscoveredSession>(sessions: impl IntoIterator<Item = T>) -> Vec<T> {
+pub(crate) fn dedup_sessions<T: DiscoveredSession>(sessions: impl IntoIterator<Item = T>) -> Vec<T> {
     fn rank<T: DiscoveredSession>(session: &T) -> (bool, usize) {
         let canonical = Path::new(session.file_path())
             .file_stem()
@@ -126,8 +160,12 @@ where
     use rayon::prelude::*;
     let sessions: Vec<T> = candidates
         .par_iter()
-        .filter_map(|path| match ConversationSession::from_file(path) {
-            Ok(session) => Some(T::from(session)),
+        .filter_map(|path| match parse_with_source(path) {
+            Ok((session, source)) => {
+                let mut session = T::from(session);
+                session.set_source(source);
+                Some(session)
+            }
             Err(_) => {
                 log::warn!(target: crate::logger::SCAN_DIAGNOSTICS_TARGET, "legacy Claude session discovery skipped an unparseable file");
                 None
@@ -138,16 +176,6 @@ where
 }
 
 /// Claude-only discovery: mappings never authorize paths in the sync repository.
-pub(crate) fn discover_local_sessions(
-    base_path: &Path,
-    filter: &FilterConfig,
-    strict: bool,
-) -> Result<Vec<ConversationSession>> {
-    let root_mappings = filter.root_mappings()?;
-    let roots = crate::project_roots::enumerate(base_path, &root_mappings)?;
-    discover_local_sessions_in_roots(&roots, filter, strict)
-}
-
 pub(crate) fn discover_local_sessions_in_roots<T>(
     roots: &[crate::project_roots::ResolvedProjectRoot],
     filter: &FilterConfig,
@@ -186,15 +214,17 @@ where
         .map(|(physical, logical)| {
             let bytes = fs::metadata(&physical).map(|metadata| metadata.len()).unwrap_or(0);
             let parsed = if strict {
-                ConversationSession::from_stable_snapshot(&physical)
+                ConversationSession::from_stable_snapshot(&physical).map(|session| (session, None))
             } else {
-                ConversationSession::from_file(&physical)
+                parse_with_source(&physical)
             };
             match parsed {
-                Ok(mut session) => {
+                Ok((mut session, source)) => {
                     // Logical identity is stable across disk moves; consumers resolve before I/O.
                     session.file_path = logical.to_string_lossy().into_owned();
-                    Ok(Some((T::from(session), bytes)))
+                    let mut session = T::from(session);
+                    session.set_source(source);
+                    Ok(Some((session, bytes)))
                 }
                 Err(error) if strict => Err(error),
                 Err(_) => Ok(None),
@@ -219,7 +249,7 @@ where
 
 /// Walk `base_path` and return the validated `.jsonl` candidates, applying the
 /// same filter and path-security checks as `discover_sessions`.
-fn collect_session_candidates(base_path: &Path, filter: &FilterConfig) -> Vec<PathBuf> {
+pub(crate) fn collect_session_candidates(base_path: &Path, filter: &FilterConfig) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     for entry in WalkDir::new(base_path).follow_links(false).into_iter() {
         let Some(entry) = legacy_walk_entry(entry, "claude") else {
@@ -377,95 +407,49 @@ pub fn extract_project_name(encoded_path: &str) -> &str {
         .unwrap_or(encoded_path)
 }
 
-/// Find a local Claude project directory that matches the given project name.
-///
-/// Scans `~/.claude/projects/` for directories that match the specified project name.
-/// Prefer the project name from JSONL `cwd`; use the encoded directory name
-/// only when no parseable cwd is available.
-///
-/// # Returns
-/// - `Some(PathBuf)` if exactly one matching project directory is found
-/// - `None` if no match found or multiple matches (ambiguous)
-pub fn find_local_project_by_name(
-    claude_projects_dir: &Path,
-    project_name: &str,
-) -> Option<PathBuf> {
-    validate_directory_root(claude_projects_dir).ok()?;
-    let entries: Vec<_> = std::fs::read_dir(claude_projects_dir)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            let path = entry.path();
-            matches!(
-                std::fs::symlink_metadata(&path),
-                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink()
-            ) && validate_directory_candidate(claude_projects_dir, &path).is_ok()
-        })
-        .collect();
-
-    let all_matches: Vec<PathBuf> = entries
-        .into_iter()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let matches = match get_project_name_from_dir(&path) {
-                Some(real_name) => real_name == project_name,
-                None => entry.file_name().to_str().is_some_and(|name| {
-                    // Trailing dashes encode non-ASCII names, not the parent name.
-                    !name.ends_with('-') && extract_project_name(name) == project_name
-                }),
-            };
-            matches.then_some(path)
-        })
-        .collect();
-
-    match all_matches.len() {
-        1 => Some(all_matches.into_iter().next().unwrap()),
-        n if n > 1 => {
-            log::warn!(
-                "Ambiguous match: {} local directories match project '{}': {:?}",
-                n,
-                project_name,
-                all_matches
-            );
-            None
-        }
-        _ => None,
-    }
-}
-
 pub(crate) fn find_mapped_local_project_by_name(
     projects: &Path,
     mappings: &[crate::project_roots::ProjectRootMapping],
     name: &str,
 ) -> Result<Option<PathBuf>> {
-    let mut matches = find_mapped_local_projects_by_name(projects, mappings, name)?;
-    Ok(if matches.len() == 1 {
-        matches.pop()
-    } else {
-        None
+    let roots = crate::project_roots::enumerate(projects, mappings)?;
+    Ok(match local_projects_by_name(&roots).remove(name) {
+        Some(mut matches) if matches.len() == 1 => matches.pop(),
+        _ => None,
     })
 }
 
-/// Every local project directory that maps to `name`, so callers can tell
-/// "absent on this device" (empty) from "ambiguous" (more than one).
-pub(crate) fn find_mapped_local_projects_by_name(
-    projects: &Path,
-    mappings: &[crate::project_roots::ProjectRootMapping],
-    name: &str,
-) -> Result<Vec<PathBuf>> {
-    let mut matched = Vec::new();
-    for root in crate::project_roots::enumerate(projects, mappings)? {
-        let matches = match get_project_name_from_dir(&root.physical_root) {
-            Some(cwd_name) => cwd_name == name,
-            None => {
-                !root.project_dir.ends_with('-') && extract_project_name(&root.project_dir) == name
-            }
-        };
-        if matches {
-            matched.push(root.logical_root);
+/// Local project directories by the name they have in the sync repository.
+///
+/// No entry means the project is absent on this device; more than one directory
+/// means the name is ambiguous. Build it once per operation: it reads every project.
+pub(crate) fn local_projects_by_name(
+    roots: &[crate::project_roots::ResolvedProjectRoot],
+) -> HashMap<String, Vec<PathBuf>> {
+    use rayon::prelude::*;
+    let names: Vec<Option<String>> = roots
+        .par_iter()
+        .map(|root| {
+            get_project_name_from_dir(&root.physical_root).or_else(|| {
+                (!root.project_dir.ends_with('-'))
+                    .then(|| extract_project_name(&root.project_dir).to_string())
+            })
+        })
+        .collect();
+    let mut projects: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for (root, name) in roots.iter().zip(names) {
+        if let Some(name) = name {
+            projects.entry(name).or_default().push(root.logical_root.clone());
         }
     }
-    Ok(matched)
+    projects
+}
+
+/// The directory name Claude Code uses for sessions started in `cwd`.
+pub(crate) fn encode_project_dir(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 /// Extract the real project name from a local project directory by reading its JSONL files.
@@ -499,55 +483,6 @@ pub(crate) fn get_project_name_from_dir(dir_path: &Path) -> Option<String> {
         }
     }
     None
-}
-
-/// Get all project directories in Claude's projects folder that would map to the same project name.
-/// Used for collision detection when `use_project_name_only` is enabled.
-pub fn find_colliding_projects(
-    claude_projects_dir: &Path,
-) -> std::collections::HashMap<String, Vec<PathBuf>> {
-    use std::collections::HashMap;
-
-    let mut collisions: HashMap<String, Vec<PathBuf>> = HashMap::new();
-
-    if validate_directory_root(claude_projects_dir).is_err() {
-        return collisions;
-    }
-    if let Ok(entries) = std::fs::read_dir(claude_projects_dir) {
-        for entry in entries.filter_map(|entry| entry.ok()) {
-            let path = entry.path();
-            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if metadata.file_type().is_symlink()
-                || !metadata.is_dir()
-                || validate_directory_candidate(claude_projects_dir, &path).is_err()
-            {
-                continue;
-            }
-
-            // Prefer real project name from JSONL cwd, fall back to dir name extraction.
-            // Skip the fallback when the dir name ends with '-': a non-ASCII
-            // project name (e.g. Chinese) encodes to trailing dashes, and
-            // extract_project_name would misread the PARENT segment as the
-            // project name, producing a false collision with a real sibling.
-            // Without a reliable name such a dir cannot be grouped at all.
-            let project_name = get_project_name_from_dir(&path).unwrap_or_else(|| {
-                path.file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|n| !n.ends_with('-'))
-                    .map(|n| extract_project_name(n).to_string())
-                    .unwrap_or_default()
-            });
-            if !project_name.is_empty() {
-                collisions.entry(project_name).or_default().push(path);
-            }
-        }
-    }
-
-    // Only keep entries with more than one project (actual collisions)
-    collisions.retain(|_, paths| paths.len() > 1);
-    collisions
 }
 
 /// Result of checking sync repo directory structure consistency
@@ -682,6 +617,25 @@ pub fn list_memory_files(memory_dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn projects_by_name(projects_dir: &Path) -> HashMap<String, Vec<PathBuf>> {
+        crate::project_roots::enumerate(projects_dir, &[])
+            .map(|roots| local_projects_by_name(&roots))
+            .unwrap_or_default()
+    }
+
+    fn find_local_project_by_name(projects_dir: &Path, name: &str) -> Option<PathBuf> {
+        find_mapped_local_project_by_name(projects_dir, &[], name)
+            .ok()
+            .flatten()
+    }
+
+    fn find_colliding_projects(projects_dir: &Path) -> HashMap<String, Vec<PathBuf>> {
+        let mut projects = projects_by_name(projects_dir);
+        projects.retain(|_, paths| paths.len() > 1);
+        projects
+    }
+
     use std::fs;
     use std::io::Write;
     use tempfile::tempdir;

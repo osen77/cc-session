@@ -359,6 +359,35 @@ impl Scm for GitScm {
         self.run_git_ok(&["reset", "--soft", commit])
     }
 
+    fn was_committed(&self, path: &str, content: &[u8]) -> Result<bool> {
+        use std::io::Write;
+        let mut child = Command::new("git")
+            .args(["hash-object", "--stdin"])
+            .current_dir(&self.workdir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .context("Failed to run 'git hash-object'")?;
+        child
+            .stdin
+            .take()
+            .context("git hash-object has no stdin")?
+            .write_all(content)?;
+        let output = child.wait_with_output()?;
+        anyhow::ensure!(output.status.success(), "git hash-object failed");
+        let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+
+        if !self.git_succeeds(&["rev-parse", "--verify", "--quiet", "HEAD"]) {
+            return Ok(false);
+        }
+        // Lines read ":<mode> <mode> <old id> <new id> <status>\t<path>".
+        let pathspec = format!(":(literal){path}");
+        let log = self.run_git(&[
+            "log", "--format=", "--raw", "--no-abbrev", "--no-renames", "--", &pathspec,
+        ])?;
+        Ok(log.split_whitespace().any(|field| field == id))
+    }
+
     fn sparse(&self) -> Option<&dyn SparseCheckout> {
         Some(self)
     }

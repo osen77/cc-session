@@ -145,6 +145,13 @@ pub trait Scm: Send + Sync {
     /// Reset to a specific commit (soft reset - keeps working directory).
     fn reset_soft(&self, commit: &str) -> Result<()>;
 
+    /// Whether some commit has `path` with exactly this content.
+    ///
+    /// Backends that cannot tell answer yes, which treats the content as outdated.
+    fn was_committed(&self, _path: &str, _content: &[u8]) -> Result<bool> {
+        Ok(true)
+    }
+
     /// Partial working-tree support, or `None` when the backend has none.
     fn sparse(&self) -> Option<&dyn SparseCheckout> {
         None

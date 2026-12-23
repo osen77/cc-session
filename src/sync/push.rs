@@ -24,8 +24,9 @@ use crate::BINARY_NAME;
 
 use super::discovery::{
     check_directory_names, check_directory_structure_consistency, claude_projects_dir,
-    discover_sessions_as, find_colliding_projects, SessionDigest,
+    discover_sessions_as, SessionDigest,
 };
+use super::memory::{Changed, MemoryVersions};
 use super::pull_guard::PullGuardRegistry;
 use super::state::SyncState;
 use super::MAX_CONVERSATIONS_TO_DISPLAY;
@@ -468,6 +469,7 @@ fn sync_auto_memory_directories(
     project_dir_to_sync: &HashMap<PathBuf, PathBuf>,
     preserve_missing: bool,
     prepared: Option<&[MemorySnapshot]>,
+    versions: &mut MemoryVersions<'_>,
 ) -> Result<(usize, usize)> {
     validate_sync_projects_root(sync_repo_path, projects_dir)?;
     let owned;
@@ -538,7 +540,19 @@ fn sync_auto_memory_directories(
                 roots.resolve(&snapshot.root.logical_root)? == snapshot.root,
                 "memory project mapping changed before write"
             );
+            if let Ok(repository) = fs::read(&destination) {
+                match versions.changed(&relative, bytes, &repository)? {
+                    Changed::Neither => {
+                        versions.agree(&relative, bytes);
+                        continue;
+                    }
+                    // Another device has a newer version; the next pull settles it.
+                    Changed::Repository | Changed::Both => continue,
+                    Changed::Local => {}
+                }
+            }
             fs::write(&destination, bytes)?;
+            versions.agree(&relative, bytes);
         }
 
         synced_count += 1;
@@ -580,6 +594,9 @@ fn sync_auto_memory_directories(
             }
 
             let relative = memory_relative.join(&file_name);
+            if !versions.had(&relative, Some(&fs::read(&entry_path)?)) {
+                continue; // new or changed on another device, so not deleted here
+            }
             let canonical_root = validate_sync_projects_root(sync_repo_path, projects_dir)?;
             let candidate = safe_join_within_root(&canonical_root, &relative)?;
             validate_regular_candidate(&canonical_root, &candidate)?;
@@ -591,6 +608,7 @@ fn sync_auto_memory_directories(
             }
             validate_regular_candidate(&canonical_root, &candidate)?;
             fs::remove_file(candidate)?;
+            versions.forget(&relative);
             deleted_memory_count += 1;
         }
     }
@@ -825,7 +843,8 @@ pub fn push_history(
 
         // Check for project name collisions when using project-name-only mode
         if filter.use_project_name_only {
-            let collisions = find_colliding_projects(&claude_dir);
+            let mut collisions = super::discovery::local_projects_by_name(roots.roots());
+            collisions.retain(|_, paths| paths.len() > 1);
             if !collisions.is_empty() && verbosity != VerbosityLevel::Quiet {
                 println!();
                 println!(
@@ -1262,6 +1281,7 @@ pub fn push_history(
                 println!("  {} auto memory directories...", "Syncing".cyan());
             }
 
+            let mut versions = MemoryVersions::load(repo.as_ref(), &filter.sync_subdirectory)?;
             let (synced_count, deleted_memory_count) = sync_auto_memory_directories(
                 &state.sync_repo_path,
                 &projects_dir,
@@ -1269,7 +1289,9 @@ pub fn push_history(
                 &project_dir_to_sync,
                 scheduled,
                 memory_snapshots.as_deref(),
+                &mut versions,
             )?;
+            versions.save()?;
 
             if synced_count > 0 {
                 if verbosity != VerbosityLevel::Quiet {
@@ -1704,8 +1726,7 @@ mod tests {
             &roots,
             &destinations,
             true,
-            Some(&snapshots),
-        )
+            Some(&snapshots), &mut MemoryVersions::blank())
         .unwrap();
         assert_eq!(result, (1, 0));
         assert_eq!(
@@ -1716,10 +1737,24 @@ mod tests {
             fs::read(remote.join("missing.md")).unwrap(),
             b"retain scheduled"
         );
-        let result =
-            sync_auto_memory_directories(&repo, &projects, &roots, &destinations, false, None)
-                .unwrap();
-        assert_eq!(result, (1, 1));
+        // A file never seen here may be new from another device; only one that was synced
+        // here before counts as deleted.
+        let mut versions = MemoryVersions::blank();
+        let mut push = |versions: &mut MemoryVersions<'_>| {
+            sync_auto_memory_directories(
+                &repo,
+                &projects,
+                &roots,
+                &destinations,
+                false,
+                None,
+                versions,
+            )
+            .unwrap()
+        };
+        assert_eq!(push(&mut versions), (1, 0));
+        versions.agree(Path::new("project/memory/missing.md"), b"retain scheduled");
+        assert_eq!(push(&mut versions), (1, 1));
         assert_eq!(
             fs::read(remote.join("note.md")).unwrap(),
             b"changed after preflight"
@@ -1752,8 +1787,7 @@ mod tests {
             &roots,
             &destinations,
             true,
-            None
-        )
+            None, &mut MemoryVersions::blank())
         .is_err());
         assert!(!projects.join("good").exists());
         assert!(!projects.join("bad").exists());
@@ -1790,7 +1824,7 @@ mod tests {
             let snapshots = prepare_memory_snapshots(&roots, &destinations).unwrap();
             fs::remove_file(&logical).unwrap();
             symlink(&projects, &logical).unwrap();
-            assert!(sync_auto_memory_directories(&repo, &projects, &roots, &destinations, true, Some(&snapshots)).is_err());
+            assert!(sync_auto_memory_directories(&repo, &projects, &roots, &destinations, true, Some(&snapshots), &mut MemoryVersions::blank()).is_err());
             assert!(!projects.join("project").exists());
             assert_eq!(fs::read(target.join("memory/note.md")).unwrap(), b"must not publish");
         });
@@ -1814,7 +1848,7 @@ mod tests {
         let moved = temp.path().join("moved");
         fs::rename(&project, &moved).unwrap();
         symlink(&moved, &project).unwrap();
-        assert!(sync_auto_memory_directories(&repo, &projects, &roots, &destinations, true, Some(&snapshots)).is_err());
+        assert!(sync_auto_memory_directories(&repo, &projects, &roots, &destinations, true, Some(&snapshots), &mut MemoryVersions::blank()).is_err());
         assert!(!projects.join("project").exists());
     }
 
@@ -1838,8 +1872,7 @@ mod tests {
             &crate::project_roots::ProjectRootIndex::new(&temp.path().join("local"), &[]).unwrap(),
             &mappings,
             false,
-            None,
-        )
+            None, &mut MemoryVersions::blank())
         .unwrap();
         assert_eq!((synced, deleted), (1, 0));
         assert_eq!(
@@ -1862,8 +1895,7 @@ mod tests {
                 &crate::project_roots::ProjectRootIndex::new(local_project.parent().unwrap(), &[]).unwrap(),
                 &mappings,
                 false,
-                None,
-            )
+                None, &mut MemoryVersions::blank())
             .is_err());
             assert_eq!(fs::read(outside_marker).unwrap(), b"must survive");
         }
@@ -1950,7 +1982,7 @@ mod tests {
             let mut mappings = HashMap::new();
             mappings.insert(local_project, PathBuf::from("project"));
             let result = crate::project_roots::ProjectRootIndex::new(&local_root, &[])
-                .and_then(|roots| sync_auto_memory_directories(&repo, &projects, &roots, &mappings, false, None));
+                .and_then(|roots| sync_auto_memory_directories(&repo, &projects, &roots, &mappings, false, None, &mut MemoryVersions::blank()));
             assert!(result.is_err());
             assert!(!remote_memory.join("secret.md").exists());
             assert_eq!(fs::read(&remote_marker).unwrap(), b"must survive");
@@ -1981,7 +2013,7 @@ mod tests {
         let mut mappings = HashMap::new();
         mappings.insert(local_root.join("project"), PathBuf::from("project"));
         let result = crate::project_roots::ProjectRootIndex::new(&local_root, &[])
-            .and_then(|roots| sync_auto_memory_directories(&repo, &projects, &roots, &mappings, false, None));
+            .and_then(|roots| sync_auto_memory_directories(&repo, &projects, &roots, &mappings, false, None, &mut MemoryVersions::blank()));
         assert!(result.is_err());
         assert!(!remote_memory.join("secret.md").exists());
         assert_eq!(fs::read(&remote_marker).unwrap(), b"must survive");

@@ -1,6 +1,7 @@
 // Module declarations
 pub mod delete_unlock;
 pub(crate) mod discovery;
+mod memory;
 mod init;
 mod pull;
 pub(crate) mod pull_guard;

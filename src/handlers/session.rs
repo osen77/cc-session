@@ -65,7 +65,7 @@ pub use crate::session_model::{
     SourceCapabilities,
 };
 use crate::sync::discovery::{
-    claude_projects_dir, discover_sessions, extract_project_name, find_local_project_by_name,
+    claude_projects_dir, discover_sessions, encode_project_dir, extract_project_name,
 };
 use crate::sync::tombstone::{DeleteReason, DeletionRecord, TombstoneRegistry};
 use crate::sync::SyncState;
@@ -5804,7 +5804,8 @@ pub fn handle_session_restore_with_source(
     let state = SyncState::load().context("Failed to load sync state (is sync configured?)")?;
     let filter = FilterConfig::load()?;
     let claude_dir = claude_projects_dir()?;
-    validate_directory_root(&claude_dir)?;
+    let mappings = filter.root_mappings()?;
+    let local_roots = crate::project_roots::enumerate(&claude_dir, &mappings)?;
     let partial_checkout = crate::sync::scope::prepare_restore(&state, &filter, session_id)?;
     let scope_hint =
         "只查找了同步范围内的项目；其他项目用 `ccs session restore <会话ID>` 恢复，或用 `ccs scope` 加入范围";
@@ -5822,23 +5823,20 @@ pub fn handle_session_restore_with_source(
 
     println!("{} missing sessions from sync repo...", "Scanning".cyan());
 
-    // 1. Discover all local sessions
-    let local_sessions = discover_sessions(&claude_dir, &filter)?;
-    let local_ids: std::collections::HashSet<_> = local_sessions
-        .iter()
-        .map(|s| s.session_id.clone())
-        .collect();
+    // Judged by the files on disk, not by the sync filters: a session that is only
+    // excluded from syncing is not missing.
+    let mut local_ids = HashSet::new();
+    for root in &local_roots {
+        for file in fs::read_dir(&root.physical_root)? {
+            let path = file?.path();
+            if path.extension().is_some_and(|extension| extension == "jsonl") {
+                local_ids.extend(path.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    let missing = missing_sessions(&remote_projects_dir, &filter, &local_ids, session_id);
 
-    // 2. Discover all remote sessions
-    let remote_sessions = discover_sessions(&remote_projects_dir, &filter)?;
-
-    // 3. Find missing (present in remote, not in local)
-    let missing_sessions: Vec<_> = remote_sessions
-        .into_iter()
-        .filter(|s| !local_ids.contains(&s.session_id))
-        .collect();
-
-    if missing_sessions.is_empty() {
+    if missing.is_empty() {
         if stale_claude_entry.is_some() {
             anyhow::bail!(
                 "Claude maintenance entry has no valid local recovery copy and no sync-repo copy"
@@ -5853,42 +5851,37 @@ pub fn handle_session_restore_with_source(
         return Ok(());
     }
 
-    // 4. Convert to SessionSummary to re-use display logic
-    // We map these back to their correct project_name. Since we don't have
-    // the local project directory anymore (it might have been deleted too),
-    // we use a placeholder or derived dir path based on the remote project dir.
-    let mut missing_summaries = Vec::new();
-    for rs in &missing_sessions {
-        let pname = rs.project_name().unwrap_or("unknown");
-        let remote_rel = Path::new(&rs.file_path)
-            .strip_prefix(&remote_projects_dir)
-            .unwrap_or(Path::new(&rs.file_path));
-
-        let local_proj_dir = if filter.use_project_name_only {
-            // Find an existing project dir with this name, or fallback
-            find_local_project_by_name(&claude_dir, pname).unwrap_or_else(|| claude_dir.join(pname))
-        } else {
-            // Reconstruct full path
-            let proj_rel = remote_rel.parent().unwrap_or(Path::new(""));
-            claude_dir.join(proj_rel)
-        };
-
-        missing_summaries.push(SessionSummary::from_session(rs, pname, &local_proj_dir));
-    }
-
-    missing_summaries.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    let projects_by_name = if filter.use_project_name_only {
+        crate::sync::discovery::local_projects_by_name(&local_roots)
+    } else {
+        HashMap::new()
+    };
+    let mut missing: Vec<MissingSession> = missing
+        .into_iter()
+        .map(|session| {
+            MissingSession::new(&session, &remote_projects_dir, &claude_dir, &filter, &projects_by_name)
+        })
+        .collect::<Result<_>>()?;
+    missing.sort_by(|a, b| b.summary.last_activity.cmp(&a.summary.last_activity));
 
     // 5. If specific session_id is provided, restore it directly
     if let Some(target_id) = session_id {
-        let Some(target) = missing_summaries.iter().find(|s| s.session_id == target_id) else {
+        let Some(target) = missing
+            .iter_mut()
+            .find(|session| session.summary.session_id == target_id)
+        else {
             anyhow::bail!("Session ID {} not found among missing sessions", target_id);
         };
 
+        if let Some(entry) = stale_claude_entry.as_ref() {
+            // Back to where it was recycled from.
+            target.destination = entry.original_relative_path.clone();
+        }
         do_restore(
             target,
             &remote_projects_dir,
             &claude_dir,
-            &filter,
+            &mappings,
             &state.sync_repo_path,
         )?;
         if let Some(entry) = stale_claude_entry.as_ref() {
@@ -5907,7 +5900,7 @@ pub fn handle_session_restore_with_source(
         println!(
             "{} Restored session: {}",
             "SUCCESS:".green().bold(),
-            target.display_title(50)
+            target.summary.display_title(50)
         );
         return Ok(());
     }
@@ -5917,7 +5910,7 @@ pub fn handle_session_restore_with_source(
     println!(
         "{} Found {} session(s) in sync repo that are missing locally:",
         "Restore:".cyan().bold(),
-        missing_summaries.len()
+        missing.len()
     );
     if partial_checkout {
         println!("{}", scope_hint.dimmed());
@@ -5925,7 +5918,7 @@ pub fn handle_session_restore_with_source(
     println!();
 
     let mut options = Vec::new();
-    for summary in missing_summaries.iter() {
+    for MissingSession { summary, .. } in &missing {
         let time = summary
             .last_activity
             .as_ref()
@@ -5949,19 +5942,19 @@ pub fn handle_session_restore_with_source(
     match selection {
         Ok(selected) if selected != "Cancel" => {
             if let Some(idx) = options.iter().position(|x| x == &selected) {
-                let target = &missing_summaries[idx];
+                let target = &missing[idx];
                 do_restore(
                     target,
                     &remote_projects_dir,
                     &claude_dir,
-                    &filter,
+                    &mappings,
                     &state.sync_repo_path,
                 )?;
                 println!();
                 println!(
                     "{} Restored session: {}",
                     "SUCCESS:".green().bold(),
-                    target.display_title(50)
+                    target.summary.display_title(50)
                 );
             }
         }
@@ -5980,59 +5973,109 @@ pub fn handle_session_restore(session_id: Option<&str>) -> Result<()> {
     handle_session_restore_with_source(session_id, SessionSourceFilter::All)
 }
 
+/// A session of the sync repository that this device does not have.
+struct MissingSession {
+    summary: SessionSummary,
+    /// Below the repository's projects directory.
+    source: PathBuf,
+    /// Below the local projects directory.
+    destination: PathBuf,
+}
+
+impl MissingSession {
+    fn new(
+        session: &ConversationSession,
+        remote_projects_dir: &Path,
+        claude_dir: &Path,
+        filter: &FilterConfig,
+        projects_by_name: &HashMap<String, Vec<PathBuf>>,
+    ) -> Result<Self> {
+        let source = Path::new(&session.file_path)
+            .strip_prefix(remote_projects_dir)
+            .context("session path is outside the sync projects root")?
+            .to_path_buf();
+        let project = source.parent().context("session has no project")?;
+        let name = session.project_name().unwrap_or("unknown");
+        let local_project = if filter.use_project_name_only {
+            let known = project
+                .to_str()
+                .and_then(|project| projects_by_name.get(project))
+                .filter(|matches| matches.len() == 1);
+            match (known, session.cwd()) {
+                (Some(matches), _) => matches[0].strip_prefix(claude_dir)?.to_path_buf(),
+                // Where Claude Code looks for it once the project is opened here.
+                (None, Some(cwd)) => encode_project_dir(cwd).into(),
+                (None, None) => project.to_path_buf(),
+            }
+        } else {
+            project.to_path_buf()
+        };
+        let file = source.file_name().context("session path has no filename")?;
+        Ok(Self {
+            summary: SessionSummary::from_session(session, name, &claude_dir.join(&local_project)),
+            destination: local_project.join(file),
+            source,
+        })
+    }
+}
+
+/// Sessions of the repository whose ID is not in `local_ids`, or only `wanted`.
+///
+/// Reads each file just far enough to know its ID and parses only those returned.
+fn missing_sessions(
+    remote_projects_dir: &Path,
+    filter: &FilterConfig,
+    local_ids: &HashSet<String>,
+    wanted: Option<&str>,
+) -> Vec<ConversationSession> {
+    use rayon::prelude::*;
+    let sessions: Vec<ConversationSession> =
+        crate::sync::discovery::collect_session_candidates(remote_projects_dir, filter)
+            .into_par_iter()
+            .filter(|path| {
+                let id = crate::parser::first_entry_value(path, |entry| entry.session_id.clone())
+                    .ok()
+                    .flatten()
+                    .or_else(|| path.file_stem()?.to_str().map(str::to_string));
+                id.is_some_and(|id| {
+                    !local_ids.contains(&id) && wanted.is_none_or(|wanted| wanted == id)
+                })
+            })
+            .filter_map(|path| ConversationSession::from_file(&path).ok())
+            .collect();
+    crate::sync::discovery::dedup_sessions(sessions)
+}
+
 fn do_restore(
-    target: &SessionSummary,
+    target: &MissingSession,
     remote_projects_dir: &Path,
     local_projects_dir: &Path,
-    filter: &FilterConfig,
+    mappings: &[crate::project_roots::ProjectRootMapping],
     sync_repo_path: &Path,
 ) -> Result<()> {
     let remote_projects_dir = validate_sync_projects_root(sync_repo_path, remote_projects_dir)?;
-    let filename = target
-        .file_path
-        .file_name()
-        .context("session path has no filename")?;
-    let source_rel = if filter.use_project_name_only {
-        safe_project_relative_path(&target.project_name, filename)?
-    } else {
-        target
-            .file_path
-            .strip_prefix(local_projects_dir)
-            .map_err(|_| anyhow::anyhow!("session path is outside local projects root"))?
-            .to_path_buf()
-    };
-
     // Validate the remote source immediately before opening it. This rejects
     // file symlinks and symlinked parent components rather than following them.
-    let source_file = safe_join_within_root(&remote_projects_dir, &source_rel)?;
-    validate_regular_candidate(&remote_projects_dir, &source_file)?;
+    let source = safe_join_within_root(&remote_projects_dir, &target.source)?;
+    validate_regular_candidate(&remote_projects_dir, &source)?;
 
-    // Reconstruct the local destination from the validated relative path. Do
-    // not reuse target.file_path, which may have originated from untrusted
-    // remote metadata.
-    let destination = safe_join_within_root(local_projects_dir, &source_rel)?;
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)?;
+    let (root, relative) =
+        crate::project_roots::file_boundary(local_projects_dir, mappings, &target.destination)?;
+    let destination = crate::path_security::prepare_regular_file_destination(&root, &relative)?;
+    // An existing session may be open in Claude Code; never touch it.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&destination)
+        .with_context(|| format!("本机已有这个文件，未覆盖：{}", destination.display()))?;
+    // Otherwise the next pull would apply the old deletion to the restored session.
+    let restored = clean::clear_tombstone(&target.summary.session_id)
+        .and_then(|()| Ok(std::io::copy(&mut fs::File::open(&source)?, &mut file)?))
+        .and_then(|_| Ok(file.sync_all()?));
+    if let Err(error) = restored {
+        let _ = fs::remove_file(&destination);
+        return Err(error.context(format!("恢复失败：{}", source.display())));
     }
-    let destination = safe_join_within_root(local_projects_dir, &source_rel)?;
-    if destination.exists() {
-        let metadata = fs::symlink_metadata(&destination)?;
-        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-            anyhow::bail!(
-                "restore destination is not a regular file: {}",
-                destination.display()
-            );
-        }
-    }
-
-    fs::copy(&source_file, &destination).with_context(|| {
-        format!(
-            "Failed to restore session file from {} to {}",
-            source_file.display(),
-            destination.display()
-        )
-    })?;
-
     Ok(())
 }
 
@@ -7510,6 +7553,14 @@ mod tests {
         assert!(relative.is_err());
     }
 
+    fn make_missing(source: &str, destination: &str) -> MissingSession {
+        MissingSession {
+            summary: make_test_summary("restore-id", "demo", SessionSource::Claude),
+            source: source.into(),
+            destination: destination.into(),
+        }
+    }
+
     #[test]
     fn restore_copies_remote_session_into_local_projects_root() {
         let temp = tempfile::tempdir().unwrap();
@@ -7523,24 +7574,19 @@ mod tests {
         let remote_file = remote_project.join("session.jsonl");
         fs::write(&remote_file, b"remote-session\n").unwrap();
 
-        let mut target = make_test_summary("restore-id", "demo", SessionSource::Claude);
-        target.file_path = local_project.join("session.jsonl");
-        let filter = FilterConfig {
-            use_project_name_only: true,
-            ..FilterConfig::default()
-        };
-
+        let target = make_missing("demo/session.jsonl", "demo/session.jsonl");
+        
         do_restore(
             &target,
             &remote_projects,
             &local_projects,
-            &filter,
+            &[],
             &sync_repo,
         )
         .unwrap();
 
         assert_eq!(
-            fs::read_to_string(target.file_path).unwrap(),
+            fs::read_to_string(local_project.join("session.jsonl")).unwrap(),
             "remote-session\n"
         );
     }
@@ -7589,18 +7635,13 @@ mod tests {
         let local_projects = temp.path().join("home/.claude/projects");
         fs::create_dir_all(&remote_projects).unwrap();
         fs::create_dir_all(&local_projects).unwrap();
-        let mut target = make_test_summary("restore-id", "..", SessionSource::Claude);
-        target.file_path = local_projects.join("safe/session.jsonl");
-        let filter = FilterConfig {
-            use_project_name_only: true,
-            ..FilterConfig::default()
-        };
-
+        let target = make_missing("../session.jsonl", "safe/session.jsonl");
+        
         let error = do_restore(
             &target,
             &remote_projects,
             &local_projects,
-            &filter,
+            &[],
             &sync_repo,
         )
         .unwrap_err()
@@ -7624,31 +7665,26 @@ mod tests {
         fs::write(&outside_source, b"secret\n").unwrap();
         fs::write(&outside_destination, b"keep\n").unwrap();
 
-        let mut target = make_test_summary("restore-id", "demo", SessionSource::Claude);
-        target.file_path = local_projects.join("demo/session.jsonl");
-        let filter = FilterConfig {
-            use_project_name_only: true,
-            ..FilterConfig::default()
-        };
-
+        let target = make_missing("demo/session.jsonl", "demo/session.jsonl");
+        
         symlink(&outside_source, remote_projects.join("demo/session.jsonl")).unwrap();
         assert!(do_restore(
             &target,
             &remote_projects,
             &local_projects,
-            &filter,
+            &[],
             &sync_repo,
         )
         .is_err());
 
         fs::remove_file(remote_projects.join("demo/session.jsonl")).unwrap();
         fs::write(remote_projects.join("demo/session.jsonl"), b"safe\n").unwrap();
-        symlink(&outside_destination, &target.file_path).unwrap();
+        symlink(&outside_destination, local_projects.join("demo/session.jsonl")).unwrap();
         assert!(do_restore(
             &target,
             &remote_projects,
             &local_projects,
-            &filter,
+            &[],
             &sync_repo,
         )
         .is_err());
@@ -7671,21 +7707,16 @@ mod tests {
         fs::write(outside.join("demo/session.jsonl"), b"secret\n").unwrap();
         symlink(&outside, &remote_projects).unwrap();
 
-        let mut target = make_test_summary("restore-id", "demo", SessionSource::Claude);
-        target.file_path = local_projects.join("demo/session.jsonl");
-        let filter = FilterConfig {
-            use_project_name_only: true,
-            ..FilterConfig::default()
-        };
-        assert!(do_restore(
+        let target = make_missing("demo/session.jsonl", "demo/session.jsonl");
+                assert!(do_restore(
             &target,
             &remote_projects,
             &local_projects,
-            &filter,
+            &[],
             &sync_repo,
         )
         .is_err());
-        assert!(!target.file_path.exists());
+        assert!(!local_projects.join("demo/session.jsonl").exists());
     }
 
     #[test]

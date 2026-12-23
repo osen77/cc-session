@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::merge;
 use crate::parser::ConversationSession;
+use crate::sync::discovery::SessionDigest;
 
 /// Represents a conflict between local and remote versions of the same conversation session.
 ///
@@ -205,17 +206,23 @@ impl Conflict {
     /// println!("Local messages: {}", conflict.local_message_count);
     /// println!("Remote messages: {}", conflict.remote_message_count);
     /// ```
+    #[allow(dead_code)] // the sync flows compare digests
     pub fn new(local: &ConversationSession, remote: &ConversationSession) -> Self {
+        Self::from_digests(&local.clone().into(), &remote.clone().into())
+    }
+
+    /// [`Conflict::new`] for sessions whose transcripts are not in memory.
+    pub(crate) fn from_digests(local: &SessionDigest, remote: &SessionDigest) -> Self {
         Conflict {
             session_id: local.session_id.clone(),
             local_file: PathBuf::from(&local.file_path),
             remote_file: PathBuf::from(&remote.file_path),
-            local_timestamp: local.latest_timestamp(),
-            remote_timestamp: remote.latest_timestamp(),
-            local_message_count: local.message_count(),
-            remote_message_count: remote.message_count(),
-            local_hash: local.content_hash(),
-            remote_hash: remote.content_hash(),
+            local_timestamp: local.latest_timestamp.clone(),
+            remote_timestamp: remote.latest_timestamp.clone(),
+            local_message_count: local.message_count,
+            remote_message_count: remote.message_count,
+            local_hash: local.content_hash.clone(),
+            remote_hash: remote.content_hash.clone(),
             resolution: ConflictResolution::Pending,
         }
     }
@@ -290,6 +297,7 @@ impl Conflict {
     }
 
     /// Determine if this is a real conflict (different content)
+    #[allow(dead_code)] // Public API.
     pub fn is_real_conflict(&self) -> bool {
         self.local_hash != self.remote_hash
     }
@@ -350,29 +358,29 @@ impl ConflictDetector {
     }
 
     /// Compare local and remote sessions and detect conflicts
+    #[allow(dead_code)] // the sync flows compare digests
     pub fn detect(
         &mut self,
         local_sessions: &[ConversationSession],
         remote_sessions: &[ConversationSession],
     ) {
-        // Build a map of session_id -> local session
-        let local_map: std::collections::HashMap<_, _> = local_sessions
-            .iter()
-            .map(|s| (s.session_id.clone(), s))
-            .collect();
+        let digests = |sessions: &[ConversationSession]| -> Vec<SessionDigest> {
+            sessions.iter().cloned().map(SessionDigest::from).collect()
+        };
+        self.detect_digests(&digests(local_sessions), &digests(remote_sessions));
+    }
 
-        // Check each remote session against local
-        for remote in remote_sessions {
-            if let Some(local) = local_map.get(&remote.session_id) {
-                // Session exists in both - check for conflicts
-                if local.content_hash() != remote.content_hash() {
-                    let conflict = Conflict::new(local, remote);
-                    if conflict.is_real_conflict() {
-                        self.conflicts.push(conflict);
-                    }
-                }
-            }
-        }
+    /// [`detect`](Self::detect) for sessions whose transcripts are not in memory.
+    pub(crate) fn detect_digests(&mut self, local: &[SessionDigest], remote: &[SessionDigest]) {
+        let local: std::collections::HashMap<&str, &SessionDigest> = local
+            .iter()
+            .map(|session| (session.session_id.as_str(), session))
+            .collect();
+        self.conflicts.extend(remote.iter().filter_map(|remote| {
+            let local = local.get(remote.session_id.as_str())?;
+            (local.content_hash != remote.content_hash)
+                .then(|| Conflict::from_digests(local, remote))
+        }));
     }
 
     /// Resolve all conflicts using the "keep both" strategy
