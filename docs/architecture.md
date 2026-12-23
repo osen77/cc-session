@@ -15,6 +15,7 @@ claude-code-sync/
 │   │   ├── session_write.rs # snapshot 基线、append-only 与 no-clobber 写入
 │   │   ├── pull_guard.rs    # 未完成 pull 的远端 revision 推送保护
 │   │   ├── push.rs          # 推送本地变更
+│   │   ├── memory.rs        # memory 文件三方判断：上次同步的内容、本机、仓库
 │   │   ├── scope.rs         # 按需同步：检出范围计算与写仓库前的扩圈保护
 │   │   ├── delete_unlock.rs # 限时删除放行窗口
 │   │   ├── init.rs          # 仓库初始化
@@ -48,7 +49,8 @@ claude-code-sync/
 ## 核心模块说明
 
 ### 1. 项目名匹配与多设备模式 (`sync/discovery.rs`, `parser.rs`)
-- `find_local_project_by_name()`：第一遍从编码目录名提取；第二遍从 JSONL `cwd` 提取真实项目名（处理中文等非 ASCII 字符）。跳过无 `cwd` 文件（如快照），继续尝试其他 JSONL。
+- `local_projects_by_name()`：一次操作只建一次的“项目名 → 本机目录”表。优先用 JSONL `cwd` 的真实项目名（处理中文等非 ASCII 字符，跳过无 `cwd` 的快照文件），没有才从编码目录名提取。
+- `pick_local_project()`：同名目录有多个时，先按会话 `cwd` 编码后的目录名匹配，再取唯一以项目名结尾的目录（排除 worktree），都不行就不猜。
 - `ConversationSession::project_name()`：用 `cwd.split(&['/', '\\']).filter(|s| !s.is_empty()).last()` 兼容跨平台路径。
 - `use_project_name_only = true`：仅使用项目名作为目录名，支持跨设备不同绝对路径。
 - `check_directory_structure_consistency()`：在 `push.rs` / `filter.rs` / `setup.rs` 检查仓库是否混用完整路径与项目名格式。
@@ -113,8 +115,17 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 判断“仓库里有没有”用 `scope::repo_projects`（读 git tree），不能看工作区。部分克隆的 `git pull` 带 `--no-stat`，否则 diffstat 会把圈外变更的内容也下载下来。
 - 后端不支持时 `Scm::sparse()` 返回 `None`，used 模式直接报错。
 
+### 9. 同步比较与拉取 (`sync/{discovery,pull,push,memory}.rs`)
+- push 和 pull 都只在内存里留 `SessionDigest`（ID、内容哈希、时间、条数、`cwd`），冲突、新增和写入时才重读全文。保留全文会让真实历史占到 10GB 以上。`SourceVersion`（长度 + mtime，解析前取）相同即视为没变，不再解析第二遍；有损坏行的文件不设此标记，照旧完整复核。
+- `subagents/`、`agent-*.jsonl` 与父会话共用 `sessionId`，不参与发现，也不同步。
+- 本机根目录一律经 `project_roots::enumerate` 取 `physical_root`。对 `~/.claude/projects` 直接调 `validate_directory_root` 会在外置盘（软链根）上失败。
+- `PullIncomplete` 只表示合并没做完。被本机过滤排除、同名项目无法定位的会话写入 pull-guard 但不算失败；后者本机没有副本，不存在被覆盖的可能。
+- 墓碑：最后一条消息晚于 `deleted_at` 的本机会话保留；仓库里残留的已删会话不再拉回。`session restore` 必须先撤销墓碑，否则下一次 pull 会再删一遍。
+- memory：`{config_dir}/memory-sync.json` 记录双方上次一致的哈希。没有记录时用 `Scm::was_committed` 查该内容是否出现在 git 历史里，出现过就是旧版。push 只删除本机曾经同步过的文件。双方都改时，push 不写，由 pull 保留本机版本、提示并登记。
+- 合并对没有 UUID 的重复行按出现次数匹配，不能用集合去重，否则活跃会话每次 pull 都会产生 `-conflict-` 副本。
+
 ## 单元测试与调试清单
 
-- 关键测试覆盖：`parser.rs`、`sync/discovery.rs`、`merge.rs`、`codex.rs`/`omp.rs`、`session_maintenance/{classifier,state,recycle}.rs`、`tests/session_maintenance_{cli,concurrency}_tests.rs`、`sync/{pull,push}.rs`。
+- 关键测试覆盖：`parser.rs`、`sync/discovery.rs`、`merge.rs`、`codex.rs`/`omp.rs`、`session_maintenance/{classifier,state,recycle}.rs`、`tests/session_maintenance_{cli,concurrency}_tests.rs`、`sync/{pull,push}.rs`；跨设备场景用 `tests/two_devices/` 夹具（真实二进制、两台隔离设备、一个本地裸仓库），见 `scope_cli_tests.rs` 和 `cross_device_cli_tests.rs`。
 - 调试命令：`RUST_LOG=debug ccs pull 2>&1 | grep "project_name\|MATCH"`、`RUST_LOG=trace ccs sync`、`cat file.jsonl | jq .`。
 - 相关仓库：主仓库 `https://github.com/osen77/cc-session`，上游 `https://github.com/perfectra1n/claude-code-sync`。

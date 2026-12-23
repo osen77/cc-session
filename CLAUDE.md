@@ -20,6 +20,7 @@ cargo install --path . --force
 
 ### 1. 测试隔离（严禁破坏用户真实配置）
 - **禁止**在测试中读写真实配置目录（`~/Library/Application Support/claude-code-sync/`）或真实用户 session。
+- `.cargo/config.toml` 把 `cargo test` / `cargo run` 的配置目录兜底指到 `target/isolated-config`，不得删除；直接运行 `target/*/ccs` 不受它保护，要自己设变量。
 - **禁止**用 `XDG_CONFIG_HOME` 隔离（macOS 上 `config_dir()` 不读该变量）；统一用 `CLAUDE_CODE_SYNC_CONFIG_DIR` + `#[serial]` + `setup_test_config_env()` / `cleanup_test_config_env()`（子进程优先 `Command.env`）。
 - **测试维护默认开启**（`SessionMaintenanceSettings::enabled` 默认 `true`），会隐藏临时目录 cwd 或 `cc-taskN` fixture。非维护主题的测试必须在 `{config_dir}/config.toml`（不是 `~/.claude/filter.toml`）显式写 `enabled = false`。
 - 新增模块/子命令不能只看既有 `cargo test` 通过：必须补 `#[cfg(test)]` 单测并用真实数据实跑 CLI 路径；写断言前先核实代码真实行为。
@@ -32,7 +33,9 @@ cargo install --path . --force
 ### 3. 冲突合并与活跃会话安全（Fail-Closed）
 - **已有会话文件禁止原子替换或 truncate**：Claude Code 可能仍持有原 inode fd，换 inode 会导致后续消息写进不可见旧文件、`--resume` 截断。
 - 自动 Smart Merge 只接受 `O_APPEND` 的 append-only 计划（snapshot 内已有 entry 逐项不变、当前文件以 snapshot 原始 bytes 为前缀）；需要改写已有 entry 或基线/identity/cycle/UUID 守恒校验失败时一律 fail closed：保留本地 canonical 文件不动，远端存 no-clobber KeepBoth 副本并写 revision-scoped `pull-guard.json`。
-- 显式 KeepRemote 同样不得替换活跃会话 inode；`pull-guard.json` 存在期间，同 session/path 的 push 和所有 prune 始终阻断；任一会话未完成时 `pull` 返回 `PullIncomplete`，`sync` 停在 push 前。
+- 显式 KeepRemote 同样不得替换活跃会话 inode；`pull-guard.json` 存在期间，同 session/path 的 push 和所有 prune 始终阻断；任一会话合并未完成时 `pull` 返回 `PullIncomplete`，`sync` 停在 push 前（被本机过滤排除、同名项目无法定位的只加 guard，不算未完成）。
+- 按需同步：读写仓库 `projects/` 前必须先过 `scope::ensure_projects`，否则圈外写入会静默漏传或覆盖远端历史。
+- 跨设备覆盖或删除 memory 前必须问 `sync/memory.rs` 哪边更新；本机项目根一律经 `project_roots::enumerate` 取得，禁止假设 `~/.claude/projects` 不是软链。
 
 ### 4. Session Maintenance 与性能约束
 - `SessionIdentity` 必须始终使用 `(source, session_id)`；所有 mutation 在锁内 reload，degraded scan 禁止 destructive action。

@@ -12,7 +12,8 @@ const RECENT_HOURS: i64 = 24;
 pub(crate) const SHORT_SCRIPT_RECORDS: usize = 6;
 /// A project with at most this many sessions counts as small.
 const SMALL_PROJECT_SESSIONS: usize = 2;
-const SMALL_PROJECT_USER_MESSAGES: usize = 2;
+/// Up to this many user messages a conversation counts as a quick try.
+const QUICK_TRY_USER_MESSAGES: usize = 2;
 
 /// Everything the rules look at for one session.
 #[derive(Debug, Clone, Default)]
@@ -74,6 +75,7 @@ pub(crate) enum CleanupCategory {
     TemporaryCwd,
     ScriptShort,
     ScriptLong,
+    TemporaryLong,
     MissingProject,
     SmallProject,
 }
@@ -85,6 +87,7 @@ impl CleanupCategory {
             Self::TemporaryCwd => "临时目录",
             Self::ScriptShort => "脚本调用",
             Self::ScriptLong => "较长的脚本调用",
+            Self::TemporaryLong => "临时目录里的较长对话",
             Self::MissingProject => "项目目录已不存在",
             Self::SmallProject => "零散小项目",
         }
@@ -123,15 +126,17 @@ pub(crate) fn categorize(facts: &SessionFacts) -> Option<CleanupCategory> {
     let small_project = facts.project_sessions <= SMALL_PROJECT_SESSIONS;
     if facts.user_messages == 0 && facts.assistant_messages == 0 {
         Some(CleanupCategory::Empty)
-    } else if facts.temporary_cwd {
+    } else if facts.temporary_cwd && facts.user_messages <= QUICK_TRY_USER_MESSAGES {
         Some(CleanupCategory::TemporaryCwd)
     } else if script && facts.records <= SHORT_SCRIPT_RECORDS {
         Some(CleanupCategory::ScriptShort)
     } else if script {
         Some(CleanupCategory::ScriptLong)
+    } else if facts.temporary_cwd {
+        Some(CleanupCategory::TemporaryLong)
     } else if facts.cwd_missing && small_project {
         Some(CleanupCategory::MissingProject)
-    } else if small_project && facts.user_messages <= SMALL_PROJECT_USER_MESSAGES {
+    } else if small_project && facts.user_messages <= QUICK_TRY_USER_MESSAGES {
         Some(CleanupCategory::SmallProject)
     } else {
         None
@@ -285,6 +290,16 @@ mod tests {
         assert_eq!(categorize(&facts), Some(CleanupCategory::SmallProject));
         facts.user_messages = 3;
         assert_eq!(categorize(&facts), None);
+    }
+
+    #[test]
+    fn a_real_conversation_in_a_temporary_directory_is_offered_but_not_ticked() {
+        let mut facts = facts();
+        facts.temporary_cwd = true;
+        assert_eq!(categorize(&facts), Some(CleanupCategory::TemporaryLong));
+        assert!(!CleanupCategory::TemporaryLong.selected_by_default());
+        facts.user_messages = 2;
+        assert_eq!(categorize(&facts), Some(CleanupCategory::TemporaryCwd));
     }
 
     #[test]
