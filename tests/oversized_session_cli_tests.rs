@@ -97,7 +97,7 @@ fn oversized_sessions_are_summarized_once_and_shown_in_push_and_status() {
     assert!(text.contains("Skipped (>1 MB): 2"), "{text}");
     assert!(text.contains("Added: 1"), "{text}");
     let log = fs::read_to_string(temp.path().join("ccs.log")).unwrap();
-    assert_eq!(log.matches("跳过 3 个超过 1 MB 的文件").count(), 1, "{log}");
+    assert_eq!(log.matches("跳过 2 个超过 1 MB 的文件").count(), 1, "{log}");
     assert!(!log.contains("Skipping file larger"), "{log}");
     let stderr = String::from_utf8_lossy(&push.stderr).into_owned();
     assert_eq!(stderr.matches("的文件，共").count(), 1, "{stderr}");
@@ -108,7 +108,7 @@ fn oversized_sessions_are_summarized_once_and_shown_in_push_and_status() {
     fs::remove_file(temp.path().join("ccs.log")).unwrap();
     stdout(&ccs(&temp, &["--debug", "status"]));
     let log = fs::read_to_string(temp.path().join("ccs.log")).unwrap();
-    assert_eq!(log.matches("Skipping file larger").count(), 3, "{log}");
+    assert_eq!(log.matches("Skipping file larger").count(), 2, "{log}");
 }
 
 #[test]
@@ -129,4 +129,51 @@ fn max_file_size_flag_is_range_checked_and_shown() {
     assert!(shown.contains("52428800 bytes (50.00 MB)"), "{shown}");
     let saved = fs::read_to_string(&config).unwrap();
     assert!(saved.contains("max_file_size_bytes = 52428800"), "{saved}");
+}
+
+#[test]
+fn subagent_transcripts_never_stand_in_for_their_parent_session() {
+    let temp = fixture();
+    let project = temp.path().join("home/.claude/projects/-work-project");
+    let repo = temp.path().join("repo/projects/project");
+    stdout(&ccs(&temp, &["config", "--max-file-size-mb", "1"]));
+    // The parent is too large to sync; its subagents repeat its session ID.
+    write_session(&project.join("parent.jsonl"), "parent", 1 << 20);
+    write_session(&project.join("parent/subagents/agent-1.jsonl"), "parent", 10);
+    write_session(&project.join("agent-2.jsonl"), "parent", 20);
+    write_session(&project.join("other.jsonl"), "other", 10);
+
+    let first = stdout(&ccs(&temp, &["push", "--no-config"]));
+    assert!(first.contains("Added: 1"), "{first}");
+    let mut names: Vec<_> = fs::read_dir(&repo)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["other.jsonl"]);
+
+    let second = stdout(&ccs(&temp, &["push", "--no-config"]));
+    assert!(second.contains("Modified: 0"), "{second}");
+    assert!(second.contains("Unchanged: 1"), "{second}");
+}
+
+#[test]
+fn prune_keeps_remote_copies_of_sessions_that_only_the_filter_hides() {
+    let temp = fixture();
+    let project = temp.path().join("home/.claude/projects/-work-project");
+    let repo = temp.path().join("repo/projects/project");
+    for id in ["small", "grown", "deleted"] {
+        write_session(&project.join(format!("{id}.jsonl")), id, 10);
+    }
+    stdout(&ccs(&temp, &["push", "--no-config"]));
+
+    // `grown` passes the limit but still exists; only `deleted` is really gone.
+    stdout(&ccs(&temp, &["config", "--max-file-size-mb", "1"]));
+    write_session(&project.join("grown.jsonl"), "grown", 1 << 20);
+    fs::remove_file(project.join("deleted.jsonl")).unwrap();
+    stdout(&ccs(&temp, &["push", "--no-config", "--prune"]));
+
+    assert!(repo.join("small.jsonl").exists());
+    assert!(repo.join("grown.jsonl").exists());
+    assert!(!repo.join("deleted.jsonl").exists());
 }

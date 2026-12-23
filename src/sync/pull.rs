@@ -1820,7 +1820,7 @@ mod tests {
                 );
                 if nested {
                 let nested_destination = if name_only { remote.join("agent-child.jsonl") } else { remote.join("session/subagents/agent-child.jsonl") };
-                assert!(nested_destination.is_file());
+                assert!(!nested_destination.exists(), "subagent transcripts are not synced");
                 let memories = walkdir::WalkDir::new(repo_path.join("projects")).into_iter().filter_map(Result::ok).filter(|entry| entry.file_name() == "MEMORY.md").count();
                 assert_eq!(memories, 1, "one project memory destination across main and nested sessions");
                     return;

@@ -11,6 +11,7 @@ use crate::history::{
     ConversationSummary, OperationHistory, OperationRecord, OperationType, SyncOperation,
 };
 use crate::interactive_conflict;
+use crate::parser::ConversationSession;
 use crate::path_security::{
     safe_join_within_root, safe_join_within_sync_projects_root, safe_project_relative_path,
     safe_relative_path_within_root, validate_directory_candidate, validate_directory_root,
@@ -18,11 +19,12 @@ use crate::path_security::{
 };
 use crate::scm;
 use crate::session_maintenance::state::MaintenanceState;
+use crate::session_diagnostics::is_subagent_transcript;
 use crate::BINARY_NAME;
 
 use super::discovery::{
-    check_directory_structure_consistency, claude_projects_dir, discover_sessions,
-    find_colliding_projects,
+    check_directory_structure_consistency, claude_projects_dir, discover_sessions_as,
+    find_colliding_projects, SessionDigest,
 };
 use super::pull_guard::PullGuardRegistry;
 use super::state::SyncState;
@@ -193,6 +195,15 @@ pub(crate) enum MissingAction {
 
 /// Decide the action for locally-missing sessions.
 /// Explicit `--prune` always wins over the window (and keeps the plain wording).
+/// Read a transcript for writing, as strictly as discovery read it.
+fn source_session(path: &Path, strict: bool) -> Result<ConversationSession> {
+    if strict {
+        ConversationSession::from_stable_snapshot(path)
+    } else {
+        ConversationSession::from_file(path)
+    }
+}
+
 /// Skip rewriting a session only when identical content is already at the exact
 /// destination path. An Unchanged session discovered under a different layout
 /// (e.g. after a sync-mode switch) must still be written, or the current-mode
@@ -226,7 +237,7 @@ pub(crate) fn decide_missing_action(prune: bool, unlock_remaining: Option<u64>) 
 fn collect_missing_repo_sessions(
     projects_dir: &Path,
     filter: &FilterConfig,
-    sessions: &[crate::parser::ConversationSession],
+    sessions: &[SessionDigest],
     local_files_by_project: &HashMap<String, std::collections::HashSet<String>>,
 ) -> Vec<PathBuf> {
     let mut missing = Vec::new();
@@ -250,7 +261,10 @@ fn collect_missing_repo_sessions(
             let Ok(file_name) = file.file_name().into_string() else {
                 continue;
             };
-            if !file_name.ends_with(".jsonl") || local_files.contains(&file_name) {
+            if !file_name.ends_with(".jsonl")
+                || local_files.contains(&file_name)
+                || is_subagent_transcript(Path::new(&file_name))
+            {
                 continue;
             }
             if validate_regular_candidate(projects_dir, &file_path).is_err() {
@@ -265,24 +279,15 @@ fn collect_missing_repo_sessions(
     };
 
     if filter.use_project_name_only {
-        let mut local_files_by_name: HashMap<String, std::collections::HashSet<String>> =
-            HashMap::new();
-        let mut project_name_has_local = std::collections::HashSet::new();
-
-        for session in sessions {
-            if let Some(pname) = session.project_name() {
-                project_name_has_local.insert(pname.to_string());
-                let fname = Path::new(&session.file_path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default()
-                    .to_string();
-                local_files_by_name
-                    .entry(pname.to_string())
-                    .or_default()
-                    .insert(fname);
-            }
-        }
+        let project_name_has_local: std::collections::HashSet<&str> = sessions
+            .iter()
+            .filter_map(|session| session.project_name.as_deref())
+            .collect();
+        // Compare with every file on disk, not with `sessions`: those are filtered by
+        // size and age, and a session that is merely too large or too old to sync was
+        // never deleted. Pruning it would destroy its only copy outside this machine.
+        let local_files: std::collections::HashSet<String> =
+            local_files_by_project.values().flatten().cloned().collect();
 
         let Ok(entries) = fs::read_dir(projects_dir) else {
             return missing;
@@ -295,10 +300,6 @@ fn collect_missing_repo_sessions(
             if !project_name_has_local.contains(project_name) {
                 continue;
             }
-            let local_files = local_files_by_name
-                .get(project_name)
-                .cloned()
-                .unwrap_or_default();
             collect_files(&sync_project_dir, &local_files, project_name);
         }
     } else {
@@ -679,7 +680,7 @@ pub fn push_history(
         }
         // Read all local sessions before any repository mutation, including LFS setup.
         let discovery_stage = super::push_diagnostics::Stage::start("discovery_snapshot");
-        let sessions = super::discovery::discover_local_sessions_in_roots(roots.roots(), &filter, scheduled)?;
+        let sessions: Vec<SessionDigest> = super::discovery::discover_local_sessions_in_roots(roots.roots(), &filter, scheduled)?;
         drop(discovery_stage);
         let routing_stage = super::push_diagnostics::Stage::start("session_routing");
         // Mapping from local project dir -> sync repo project dir (for memory sync)
@@ -687,12 +688,12 @@ pub fn push_history(
 
         // Closure to compute the relative path for a session, respecting use_project_name_only
         let compute_relative_path =
-            |session: &crate::parser::ConversationSession| -> Result<Option<PathBuf>> {
+            |session: &SessionDigest| -> Result<Option<PathBuf>> {
                 if filter.use_project_name_only {
                     let filename = Path::new(&session.file_path)
                         .file_name()
                         .ok_or_else(|| anyhow::anyhow!("session file has no filename"))?;
-                    let Some(project_name) = session.project_name() else {
+                    let Some(project_name) = session.project_name.as_deref() else {
                         return Ok(None);
                     };
                     Ok(Some(safe_project_relative_path(project_name, filename)?))
@@ -850,30 +851,17 @@ pub fn push_history(
         }
         drop(setup_stage);
         let existing_stage = super::push_diagnostics::Stage::start("existing_discovery");
-        let existing_sessions = discover_sessions(&projects_dir, &filter)?;
+        let existing_sessions: Vec<SessionDigest> = discover_sessions_as(&projects_dir, &filter)?;
         let existing_map: HashMap<_, _> = existing_sessions
             .iter()
             .map(|s| (s.session_id.clone(), s))
             .collect();
         drop(existing_stage);
-        let hash_stage = super::push_diagnostics::Stage::start("hashes");
         // A previous incomplete pull protects the guarded session/path across all
         // later remote revisions until a pull completes the current revision.
         // Corrupt guard state fails closed.
         let pull_guard = PullGuardRegistry::load()?;
 
-        // content_hash re-serializes every entry; computed serially inside the copy
-        // loop it dominated push time, so precompute both sides in parallel.
-        use rayon::prelude::*;
-        let local_hashes: HashMap<String, String> = sessions
-            .par_iter()
-            .map(|s| (s.session_id.clone(), s.content_hash()))
-            .collect();
-        let existing_hashes: HashMap<String, String> = existing_sessions
-            .par_iter()
-            .map(|s| (s.session_id.clone(), s.content_hash()))
-            .collect();
-        drop(hash_stage);
         let write_stage = super::push_diagnostics::Stage::start("session_writes");
 
         // Track pushed conversations for operation record
@@ -885,6 +873,7 @@ pub fn push_history(
         // Track sessions skipped due to missing cwd
         let mut skipped_no_cwd = 0;
         let mut skipped_pull_guard = 0;
+        let mut skipped_changing = 0;
 
         for session in &sessions {
             let logical = Path::new(&session.file_path).strip_prefix(&claude_dir)?;
@@ -920,18 +909,12 @@ pub fn push_history(
             }
 
             // Determine operation type based on existing state
-            let operation = if existing.is_some() {
-                if existing_hashes.get(&session.session_id) == local_hashes.get(&session.session_id)
-                {
-                    unchanged_count += 1;
+            let operation = match existing {
+                Some(existing) if existing.content_hash == session.content_hash => {
                     SyncOperation::Unchanged
-                } else {
-                    modified_count += 1;
-                    SyncOperation::Modified
                 }
-            } else {
-                added_count += 1;
-                SyncOperation::Added
+                Some(_) => SyncOperation::Modified,
+                None => SyncOperation::Added,
             };
 
             // Write the session file unless identical content is already there
@@ -941,7 +924,29 @@ pub fn push_history(
                 &dest_path,
             ) {
                 roots.session_project_root(Path::new(&session.file_path))?;
-                session.write_to_file(&dest_path)?;
+                // Discovery kept only a digest, so read the transcript again. A file that
+                // was replaced or is mid-write in the meantime waits for the next push.
+                let source = roots.file_boundary(logical)?;
+                let current = source_session(&source.0.join(&source.1), scheduled)
+                    .ok()
+                    .filter(|current| {
+                        current.session_id == session.session_id
+                            && current.project_name() == session.project_name.as_deref()
+                    });
+                let Some(current) = current else {
+                    skipped_changing += 1;
+                    log::warn!(
+                        "Deferring session {} because it changed while being pushed",
+                        session.session_id
+                    );
+                    continue;
+                };
+                current.write_to_file(&dest_path)?;
+            }
+            match operation {
+                SyncOperation::Added => added_count += 1,
+                SyncOperation::Modified => modified_count += 1,
+                _ => unchanged_count += 1,
             }
 
             // Track this session in pushed conversations
@@ -949,8 +954,8 @@ pub fn push_history(
             match ConversationSummary::new(
                 session.session_id.clone(),
                 relative_path_str.clone(),
-                session.latest_timestamp(),
-                session.message_count(),
+                session.latest_timestamp.clone(),
+                session.message_count,
                 operation,
             ) {
                 Ok(summary) => pushed_conversations.push(summary),
@@ -985,6 +990,13 @@ pub fn push_history(
                 "•".yellow(),
                 skipped_pull_guard
             );
+            if skipped_changing > 0 {
+                println!(
+                    "  {} Deferred (changed during push): {}",
+                    "•".yellow(),
+                    skipped_changing
+                );
+            }
             println!(
                 "  {} Sessions (with project context): {}",
                 "•".cyan(),
@@ -1001,16 +1013,12 @@ pub fn push_history(
                     continue;
                 };
 
-                let status = if existing_map.contains_key(&session.session_id) {
-                    if existing_hashes.get(&session.session_id)
-                        == local_hashes.get(&session.session_id)
-                    {
+                let status = match existing_map.get(&session.session_id) {
+                    Some(existing) if existing.content_hash == session.content_hash => {
                         "unchanged".dimmed()
-                    } else {
-                        "modified".yellow()
                     }
-                } else {
-                    "new".green()
+                    Some(_) => "modified".yellow(),
+                    None => "new".green(),
                 };
 
                 println!("  {}. {} [{}]", idx + 1, relative_path.display(), status);

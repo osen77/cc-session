@@ -10,7 +10,7 @@ use crate::parser::ConversationSession;
 use crate::path_security::{
     validate_directory_candidate, validate_directory_root, validate_regular_candidate,
 };
-use crate::session_diagnostics::legacy_walk_entry;
+use crate::session_diagnostics::{is_subagent_transcript, legacy_walk_entry};
 
 /// Threshold for warning about large conversation files (10 MB)
 pub(crate) const LARGE_FILE_WARNING_THRESHOLD: u64 = 10 * 1024 * 1024;
@@ -21,61 +21,120 @@ pub(crate) fn claude_projects_dir() -> Result<PathBuf> {
     Ok(home.join(".claude").join("projects"))
 }
 
-/// Discover all conversation sessions in Claude Code history
+/// What deduplication needs to know about a discovered session.
+pub(crate) trait DiscoveredSession {
+    fn session_id(&self) -> &str;
+    fn file_path(&self) -> &str;
+    fn message_count(&self) -> usize;
+}
+
+impl DiscoveredSession for ConversationSession {
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+    fn file_path(&self) -> &str {
+        &self.file_path
+    }
+    fn message_count(&self) -> usize {
+        ConversationSession::message_count(self)
+    }
+}
+
+/// The facts push needs to compare a session, without its transcript in memory.
 ///
-/// When multiple files share the same session ID (e.g., main conversation and agent
-/// subprocess files), this function deduplicates by keeping the one with the most
-/// messages. This prevents agent files from overwriting main conversation files
-/// during merge operations.
+/// Holding every parsed transcript at once took more than 10 GB on a real history;
+/// only the few sessions that changed are parsed again for writing.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionDigest {
+    pub(crate) session_id: String,
+    pub(crate) file_path: String,
+    pub(crate) project_name: Option<String>,
+    pub(crate) message_count: usize,
+    pub(crate) latest_timestamp: Option<String>,
+    pub(crate) content_hash: String,
+}
+
+impl From<ConversationSession> for SessionDigest {
+    fn from(session: ConversationSession) -> Self {
+        Self {
+            project_name: session.project_name().map(str::to_string),
+            message_count: session.message_count(),
+            latest_timestamp: session.latest_timestamp(),
+            content_hash: session.content_hash(),
+            session_id: session.session_id,
+            file_path: session.file_path,
+        }
+    }
+}
+
+impl DiscoveredSession for SessionDigest {
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+    fn file_path(&self) -> &str {
+        &self.file_path
+    }
+    fn message_count(&self) -> usize {
+        self.message_count
+    }
+}
+
+/// Keep one entry per session ID: the canonical `<session_id>.jsonl` wins over
+/// KeepBoth/conflict copies, then the entry with more messages, then the first seen.
+fn dedup_sessions<T: DiscoveredSession>(sessions: impl IntoIterator<Item = T>) -> Vec<T> {
+    fn rank<T: DiscoveredSession>(session: &T) -> (bool, usize) {
+        let canonical = Path::new(session.file_path())
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            == Some(session.session_id());
+        (canonical, session.message_count())
+    }
+    let mut by_id: HashMap<String, T> = HashMap::new();
+    for session in sessions {
+        match by_id.entry(session.session_id().to_string()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(session);
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                if rank(&session) > rank(slot.get()) {
+                    slot.insert(session);
+                }
+            }
+        }
+    }
+    by_id.into_values().collect()
+}
+
+/// Discover all conversation sessions below `base_path`, one per session ID.
 pub(crate) fn discover_sessions(
     base_path: &Path,
     filter: &FilterConfig,
 ) -> Result<Vec<ConversationSession>> {
+    discover_sessions_as(base_path, filter)
+}
+
+/// [`discover_sessions`], converting each session as soon as it is parsed so callers
+/// that need only a digest never hold all transcripts at once.
+pub(crate) fn discover_sessions_as<T>(base_path: &Path, filter: &FilterConfig) -> Result<Vec<T>>
+where
+    T: DiscoveredSession + From<ConversationSession> + Send,
+{
     let candidates = collect_session_candidates(base_path, filter);
 
     // Parsing dominates the cost and each file is independent; parse in parallel.
-    // par_iter + collect preserves candidate order, so dedup tie-breaking below
-    // behaves exactly as the previous serial loop.
+    // par_iter + collect preserves candidate order, which dedup uses to break ties.
     use rayon::prelude::*;
-    let sessions: Vec<ConversationSession> = candidates
+    let sessions: Vec<T> = candidates
         .par_iter()
         .filter_map(|path| match ConversationSession::from_file(path) {
-            Ok(session) => Some(session),
+            Ok(session) => Some(T::from(session)),
             Err(_) => {
                 log::warn!(target: crate::logger::SCAN_DIAGNOSTICS_TARGET, "legacy Claude session discovery skipped an unparseable file");
                 None
             }
         })
         .collect();
-
-    // Prefer the canonical `<session_id>.jsonl` over KeepBoth/conflict copies.
-    // Within the same class, keep the entry with more messages so main sessions
-    // still beat smaller agent files.
-    fn is_canonical_session_file(session: &ConversationSession) -> bool {
-        Path::new(&session.file_path)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            == Some(session.session_id.as_str())
-    }
-
-    let mut session_map: HashMap<String, ConversationSession> = HashMap::new();
-    for session in sessions {
-        session_map
-            .entry(session.session_id.clone())
-            .and_modify(|existing| {
-                let incoming_canonical = is_canonical_session_file(&session);
-                let existing_canonical = is_canonical_session_file(existing);
-                let replace = (incoming_canonical && !existing_canonical)
-                    || (incoming_canonical == existing_canonical
-                        && session.message_count() > existing.message_count());
-                if replace {
-                    *existing = session.clone();
-                }
-            })
-            .or_insert(session);
-    }
-
-    Ok(session_map.into_values().collect())
+    Ok(dedup_sessions(sessions))
 }
 
 /// Claude-only discovery: mappings never authorize paths in the sync repository.
@@ -89,12 +148,15 @@ pub(crate) fn discover_local_sessions(
     discover_local_sessions_in_roots(&roots, filter, strict)
 }
 
-pub(crate) fn discover_local_sessions_in_roots(
+pub(crate) fn discover_local_sessions_in_roots<T>(
     roots: &[crate::project_roots::ResolvedProjectRoot],
     filter: &FilterConfig,
     strict: bool,
-) -> Result<Vec<ConversationSession>> {
-    let mut sessions = HashMap::<String, ConversationSession>::new();
+) -> Result<Vec<T>>
+where
+    T: DiscoveredSession + From<ConversationSession> + Send,
+{
+    let mut candidates = Vec::new();
     for root in roots {
         for entry in WalkDir::new(&root.physical_root).follow_links(false) {
             let entry = entry.context("failed to enumerate local session snapshot")?;
@@ -103,45 +165,56 @@ pub(crate) fn discover_local_sessions_in_roots(
             {
                 continue;
             }
-            validate_regular_candidate(&root.physical_root, entry.path())?;
             let relative = entry.path().strip_prefix(&root.physical_root)?;
+            if is_subagent_transcript(relative) {
+                continue;
+            }
+            validate_regular_candidate(&root.physical_root, entry.path())?;
             let logical = root.logical_root.join(relative);
             if !filter.should_include(&logical) {
                 continue;
             }
             super::push_diagnostics::candidate();
-            let snapshot_started = std::time::Instant::now();
-            let parsed = if strict {
-                ConversationSession::from_stable_snapshot(entry.path())
-            } else {
-                ConversationSession::from_file(entry.path())
-            };
-            if strict {
-                super::push_diagnostics::snapshot(entry.metadata().map(|metadata| metadata.len()).unwrap_or(0), snapshot_started.elapsed());
-            }
-            let mut session = match parsed {
-                Ok(session) => session,
-                Err(error) if strict => return Err(error),
-                Err(_) => continue,
-            };
-            super::push_diagnostics::parsed();
-            // Logical identity is stable across disk moves; consumers resolve before I/O.
-            session.file_path = logical.to_string_lossy().into_owned();
-            let canonical = |s: &ConversationSession| {
-                Path::new(&s.file_path).file_stem().and_then(|s| s.to_str())
-                    == Some(s.session_id.as_str())
-            };
-            let replace = sessions.get(&session.session_id).is_none_or(|old| {
-                (canonical(&session) && !canonical(old))
-                    || (canonical(&session) == canonical(old)
-                        && session.message_count() > old.message_count())
-            });
-            if replace {
-                sessions.insert(session.session_id.clone(), session);
-            }
+            candidates.push((entry.into_path(), logical));
         }
     }
-    Ok(sessions.into_values().collect())
+
+    use rayon::prelude::*;
+    let started = std::time::Instant::now();
+    let parsed = candidates
+        .into_par_iter()
+        .map(|(physical, logical)| {
+            let bytes = fs::metadata(&physical).map(|metadata| metadata.len()).unwrap_or(0);
+            let parsed = if strict {
+                ConversationSession::from_stable_snapshot(&physical)
+            } else {
+                ConversationSession::from_file(&physical)
+            };
+            match parsed {
+                Ok(mut session) => {
+                    // Logical identity is stable across disk moves; consumers resolve before I/O.
+                    session.file_path = logical.to_string_lossy().into_owned();
+                    Ok(Some((T::from(session), bytes)))
+                }
+                Err(error) if strict => Err(error),
+                Err(_) => Ok(None),
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut total_bytes = 0;
+    let sessions: Vec<T> = parsed
+        .into_iter()
+        .flatten()
+        .map(|(session, bytes)| {
+            super::push_diagnostics::parsed();
+            total_bytes += bytes;
+            session
+        })
+        .collect();
+    if strict {
+        super::push_diagnostics::snapshot(total_bytes, started.elapsed());
+    }
+    Ok(dedup_sessions(sessions))
 }
 
 /// Walk `base_path` and return the validated `.jsonl` candidates, applying the
@@ -156,7 +229,9 @@ fn collect_session_candidates(base_path: &Path, filter: &FilterConfig) -> Vec<Pa
         if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
             continue;
         }
-        if !filter.should_include(path) {
+        if path.strip_prefix(base_path).is_ok_and(is_subagent_transcript)
+            || !filter.should_include(path)
+        {
             continue;
         }
         if validate_regular_candidate(base_path, path).is_err() {
@@ -218,8 +293,11 @@ pub(crate) fn count_unique_sessions_in_roots(
             {
                 continue;
             }
-            validate_regular_candidate(&root.physical_root, path)?;
             let relative = path.strip_prefix(&root.physical_root)?;
+            if is_subagent_transcript(relative) {
+                continue;
+            }
+            validate_regular_candidate(&root.physical_root, path)?;
             if !filter.should_include(&root.logical_root.join(relative)) {
                 continue;
             }

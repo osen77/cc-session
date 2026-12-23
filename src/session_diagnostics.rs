@@ -519,7 +519,8 @@ fn skip_tally() -> MutexGuard<'static, SkipTally> {
 }
 
 /// Subagent transcripts belong to a main session and are not sessions of their own.
-fn is_subagent_transcript(relative: &Path) -> bool {
+/// They repeat the parent's session ID, so sync must not treat them as candidates.
+pub(crate) fn is_subagent_transcript(relative: &Path) -> bool {
     relative
         .components()
         .any(|part| part.as_os_str() == "subagents")
