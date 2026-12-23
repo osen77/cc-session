@@ -426,10 +426,6 @@ fn sync_auto_memory_from_remote(
             );
             continue;
         };
-        let logical_memory_relative = local_project_dir
-            .strip_prefix(local_projects_root)
-            .context("memory project is outside Claude projects root")?
-            .join("memory");
         let local_project_dir =
             crate::project_roots::resolve(local_projects_root, mappings, &local_project_dir)?
                 .physical_root;
@@ -468,10 +464,6 @@ fn sync_auto_memory_from_remote(
             }
 
             validate_regular_candidate(remote_projects_dir, &source)?;
-            let relative = logical_memory_relative.join(memory_entry.file_name());
-            let (write_root, write_relative) =
-                crate::project_roots::file_boundary(local_projects_root, mappings, &relative)?;
-            let destination = safe_join_within_root(&write_root, &write_relative)?;
             let shared = memory_relative.join(memory_entry.file_name());
             let content = fs::read(&source)?;
             let changed = match fs::read(&destination) {
@@ -1444,9 +1436,15 @@ pub fn pull_history(
         // local filtering or parse errors may have hidden a physical file. Never
         // replace such a file through the Added path.
         if operation == SyncOperation::Added {
-            match ConversationSession::from_file(&remote_session.file_path).and_then(|session| {
-                write_added_session_without_overwrite(&session, &write_root, &write_relative)
-            }) {
+            let destination = prepare_local_session_destination(&write_root, &write_relative)?;
+            let written = if destination.exists() {
+                Ok(AddedSessionWriteOutcome::SkippedExisting(destination))
+            } else {
+                ConversationSession::from_file(&remote_session.file_path).and_then(|session| {
+                    write_added_session_without_overwrite(&session, &write_root, &write_relative)
+                })
+            };
+            match written {
                 Ok(AddedSessionWriteOutcome::Written(_)) => {
                     added_count += 1;
                     merged_count += 1;

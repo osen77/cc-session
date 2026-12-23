@@ -870,6 +870,20 @@ fn finish_json_aware(result: Result<()>, json: bool) -> Result<()> {
     std::process::exit(1);
 }
 
+/// Looks for a newer version while the command runs and mentions it when the command
+/// ends. Never waits: a slow or absent network must not hold up a command.
+struct UpdateNotice(Option<std::thread::JoinHandle<Option<String>>>);
+
+impl Drop for UpdateNotice {
+    fn drop(&mut self) {
+        if let Some(check) = self.0.take().filter(|check| check.is_finished()) {
+            if let Ok(Some(version)) = check.join() {
+                print_update_notification(&version);
+            }
+        }
+    }
+}
+
 fn main() -> Result<()> {
     // Parse CLI arguments before initializing logging so logger options are available.
     let cli = Cli::parse();
@@ -927,14 +941,10 @@ fn main() -> Result<()> {
             | Commands::HookSessionStart
             | Commands::HookNewProjectCheck
     );
-    let update_check_handle = (!is_update_command && !is_local_command)
-        .then(|| std::thread::spawn(check_for_update_silent));
-
-    if let Some(update_check_handle) = update_check_handle {
-        if let Ok(Some(new_version)) = update_check_handle.join() {
-            print_update_notification(&new_version);
-        }
-    }
+    let _update_notice = UpdateNotice(
+        (!is_update_command && !is_local_command)
+            .then(|| std::thread::spawn(check_for_update_silent)),
+    );
 
     // Check if initialization is needed (before processing any command)
     let needs_onboarding = !is_initialized()?;
