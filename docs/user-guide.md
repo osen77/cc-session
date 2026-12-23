@@ -141,7 +141,9 @@ ccs setup
 
 ### 大文件过滤与 pull 保护
 
-`max_file_size_bytes` 用来限制参与扫描和同步的单个文件大小。JSONL 超过上限时，ccs 会跳过该文件，并在日志中输出 warning，包含文件路径、实际大小和配置上限。
+`max_file_size_bytes` 用来限制参与扫描和同步的单个文件大小。默认 10 MB，用 `ccs config --max-file-size-mb <N>` 调整，范围 1–100（GitHub 单文件上限为 100 MB）。
+
+超过上限的会话不会同步：`ccs push` 摘要显示 `Skipped (>10 MB): N`，`ccs status` 显示未同步数量，日志每次命令只记一条汇总；加 `--debug` 可在日志里看到每个文件的路径和大小。
 
 被过滤不等于本地文件不存在。`pull` 如果把远端会话判为 Added，但目标路径已经有本地文件，会保留本地原文件并跳过这条远端会话，同时输出 warning；目标是 symlink 或其他不安全类型时仍会拒绝写入。只有目标路径确实不存在时，Added 会话才会用 no-clobber 方式创建，避免并发进程抢先创建后被覆盖。
 
@@ -747,6 +749,9 @@ ccs config --exclude-projects "*test*,*temp*"
 
 # 只同步特定项目
 ccs config --include-projects "*work*,*important*"
+
+# 把单文件大小上限调到 50 MB（范围 1–100，默认 10）
+ccs config --max-file-size-mb 50
 ```
 
 ### 状态检查

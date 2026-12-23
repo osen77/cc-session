@@ -348,6 +348,10 @@ fn default_max_file_size() -> u64 {
     10 * 1024 * 1024 // 10MB
 }
 
+/// Accepted range for `ccs config --max-file-size-mb`. GitHub rejects any single
+/// file above 100 MB, so a larger limit would only make the push fail.
+const MAX_FILE_SIZE_MB_RANGE: std::ops::RangeInclusive<u64> = 1..=100;
+
 fn default_scm_backend() -> String {
     "git".to_string()
 }
@@ -468,19 +472,6 @@ impl FilterConfig {
             }
         }
 
-        // Check file size
-        if let Ok(metadata) = fs::metadata(file_path) {
-            if metadata.len() > self.max_file_size_bytes {
-                log::warn!(
-                    "Skipping file larger than max_file_size_bytes: {} ({} bytes > {} bytes)",
-                    file_path.display(),
-                    metadata.len(),
-                    self.max_file_size_bytes
-                );
-                return false;
-            }
-        }
-
         let path_str = file_path.to_string_lossy();
 
         // Check exclude patterns first
@@ -519,6 +510,19 @@ impl FilterConfig {
                         return false;
                     }
                 }
+            }
+        }
+
+        // Check file size last, so only files that would otherwise be synced are
+        // reported to the user as skipped for their size.
+        if let Ok(metadata) = fs::metadata(file_path) {
+            if metadata.len() > self.max_file_size_bytes {
+                crate::session_diagnostics::record_oversized_file(
+                    file_path,
+                    metadata.len(),
+                    self.max_file_size_bytes,
+                );
+                return false;
             }
         }
 
@@ -624,7 +628,17 @@ pub fn update_config(
     scm_backend: Option<String>,
     sync_subdirectory: Option<String>,
     use_project_name_only: Option<bool>,
+    max_file_size_mb: Option<u64>,
 ) -> Result<()> {
+    if let Some(mb) = max_file_size_mb {
+        if !MAX_FILE_SIZE_MB_RANGE.contains(&mb) {
+            bail!(
+                "--max-file-size-mb 必须在 {}–{} 之间（GitHub 单文件上限为 100 MB），收到 {mb}",
+                MAX_FILE_SIZE_MB_RANGE.start(),
+                MAX_FILE_SIZE_MB_RANGE.end()
+            );
+        }
+    }
     let config_path = FilterConfig::config_path()?;
     let lock_path = config_path.with_file_name("config.toml.lock");
     let _lock = crate::atomic_file::FileLock::acquire(&lock_path)
@@ -786,6 +800,11 @@ pub fn update_config(
             )
             .green()
         );
+    }
+
+    if let Some(mb) = max_file_size_mb {
+        config.max_file_size_bytes = mb * 1024 * 1024;
+        println!("{}", format!("单文件大小上限：{mb} MB").green());
     }
 
     // Validate configuration before saving

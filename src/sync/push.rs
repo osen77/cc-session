@@ -971,6 +971,15 @@ pub fn push_history(
             println!("  {} Unchanged: {}", "•".dimmed(), unchanged_count);
             let total_with_cwd = sessions.len().saturating_sub(skipped_no_cwd);
             println!("  {} Skipped (no cwd): {}", "•".dimmed(), skipped_no_cwd);
+            let oversized = crate::session_diagnostics::oversized_sessions_under(&claude_dir);
+            if oversized > 0 {
+                println!(
+                    "  {} Skipped (>{}): {}",
+                    "•".yellow(),
+                    crate::session_diagnostics::format_mb(filter.max_file_size_bytes),
+                    oversized
+                );
+            }
             println!(
                 "  {} Skipped (incomplete pull guard): {}",
                 "•".yellow(),
