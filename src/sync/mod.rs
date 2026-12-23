@@ -8,6 +8,7 @@ mod push;
 pub(crate) mod push_diagnostics;
 mod remote;
 pub(crate) mod repo_lock;
+pub(crate) mod scope;
 pub(crate) mod session_write;
 mod state;
 mod status;

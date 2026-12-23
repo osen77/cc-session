@@ -6,11 +6,13 @@
 use anyhow::{Context, Result};
 use colored::Colorize;
 use inquire::{Confirm, Select, Text};
+use std::path::Path;
 use std::process::Command;
 
 use crate::config::ConfigManager;
-use crate::filter::FilterConfig;
+use crate::filter::{FilterConfig, SyncScopeMode};
 use crate::onboarding::{expand_tilde, is_valid_git_url};
+use crate::handlers::scope;
 use crate::scm;
 use crate::sync;
 use crate::BINARY_NAME;
@@ -301,9 +303,10 @@ fn ensure_gh_ready() -> Result<()> {
 /// Prompt user to confirm overwriting a directory, then delete and clone.
 /// Returns Ok(true) if cloned, Ok(false) if user cancelled.
 fn confirm_overwrite_and_clone(
-    local_path: &std::path::Path,
+    local_path: &Path,
     remote_url: &str,
     prompt: &str,
+    mode: SyncScopeMode,
 ) -> Result<bool> {
     let overwrite = Confirm::new(prompt)
         .with_default(false)
@@ -313,7 +316,7 @@ fn confirm_overwrite_and_clone(
     if overwrite {
         std::fs::remove_dir_all(local_path).context("删除已有目录失败")?;
         println!("{}", "📥 正在克隆仓库...".cyan());
-        clone_with_retry(remote_url, local_path)?;
+        clone_with_retry(remote_url, local_path, mode)?;
         Ok(true)
     } else {
         println!("{}", "已取消。请手动清理目录后重试。".yellow());
@@ -329,9 +332,17 @@ fn normalize_git_url(url: &str) -> String {
         .to_lowercase()
 }
 
+fn clone_repo(remote_url: &str, local_path: &Path, mode: SyncScopeMode) -> Result<()> {
+    match mode {
+        SyncScopeMode::All => scm::clone(remote_url, local_path)?,
+        SyncScopeMode::Used => scm::clone_sparse(remote_url, local_path)?,
+    };
+    Ok(())
+}
+
 /// Clone with retry logic for authentication and repo-not-found errors.
-fn clone_with_retry(remote_url: &str, local_path: &std::path::Path) -> Result<()> {
-    let clone_result = scm::clone(remote_url, local_path);
+fn clone_with_retry(remote_url: &str, local_path: &Path, mode: SyncScopeMode) -> Result<()> {
+    let clone_result = clone_repo(remote_url, local_path, mode);
 
     if let Err(e) = clone_result {
         let handle_result = handle_clone_failure(&e, remote_url);
@@ -341,7 +352,7 @@ fn clone_with_retry(remote_url: &str, local_path: &std::path::Path) -> Result<()
                 // Retry clone after authentication
                 println!();
                 println!("{}", "📥 重新尝试克隆...".cyan());
-                scm::clone(remote_url, local_path).context("重试克隆仍然失败")?;
+                clone_repo(remote_url, local_path, mode).context("重试克隆仍然失败")?;
             }
             Err(ref retry_err) if retry_err.to_string() == "REPO_NOT_FOUND_CREATE_NEW" => {
                 // User wants to create new repo
@@ -361,12 +372,51 @@ fn clone_with_retry(remote_url: &str, local_path: &std::path::Path) -> Result<()
 
                 println!();
                 println!("{}", "📥 克隆新仓库...".cyan());
-                scm::clone(&new_url, local_path).context("克隆新仓库失败")?;
+                clone_repo(&new_url, local_path, mode).context("克隆新仓库失败")?;
             }
             Err(e) => return Err(e),
         }
     }
     Ok(())
+}
+
+/// Pick extra projects for an on-demand clone and check them out.
+fn choose_projects(
+    local_path: &Path,
+    use_project_name_only: bool,
+    pinned: &[String],
+) -> Result<Vec<String>> {
+    // The wizard has not saved its answers yet, so apply them to a copy.
+    let mut filter = FilterConfig::load().unwrap_or_default();
+    filter.use_project_name_only = use_project_name_only;
+    filter.sync_subdirectory = "projects".to_string();
+    filter.sync_scope.mode = SyncScopeMode::Used;
+
+    let repo = scm::open(local_path)?;
+    let projects = sync::scope::repo_projects(repo.as_ref(), &filter)?;
+    let local = sync::scope::local_projects(&filter)?;
+    println!();
+    let pinned = scope::prompt_pinned(&projects, &local, pinned)?.unwrap_or_default();
+    filter.sync_scope.pinned = pinned.clone();
+    match sync::scope::apply_used(repo.as_ref(), local_path, &filter) {
+        Ok(in_scope) => println!(
+            "{} 已取回 {} 个项目，其余可用 '{} scope' 加入",
+            "✓".green(),
+            in_scope
+                .iter()
+                .filter(|name| projects.contains_key(*name))
+                .count(),
+            BINARY_NAME
+        ),
+        // Sync widens the checkout by itself before touching a project, so the
+        // rest of the wizard can go on.
+        Err(error) => println!(
+            "{} {error:#}\n   可以稍后运行 '{} scope used' 重试",
+            "⚠️  没有取回项目:".yellow(),
+            BINARY_NAME
+        ),
+    }
+    Ok(pinned)
 }
 
 /// Handle clone failure with helpful guidance
@@ -548,6 +598,7 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
     .prompt()
     .context("取消选择仓库来源")?;
 
+    let joins_existing = matches!(repo_source, RepoSource::Existing);
     let remote_url = match repo_source {
         RepoSource::CreateNew => {
             // Ensure gh is ready
@@ -601,6 +652,20 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
         .context("取消输入本地目录")?;
 
     let local_path = expand_tilde(&local_path_str)?;
+
+    // Only a fresh clone can skip downloading the rest; a checkout that already
+    // exists keeps its scope until `ccs scope` changes it.
+    let reuses_checkout = scm::is_repo(&local_path)
+        && scm::open(&local_path)
+            .and_then(|repo| repo.get_remote_url("origin"))
+            .is_ok_and(|url| normalize_git_url(&url) == normalize_git_url(&remote_url));
+    let scope_mode = if joins_existing && !reuses_checkout {
+        let current = FilterConfig::load().unwrap_or_default().sync_scope.mode;
+        Some(scope::prompt_mode(current)?.context("取消选择同步范围")?)
+    } else {
+        None
+    };
+    let clone_mode = scope_mode.unwrap_or_default();
 
     println!();
 
@@ -659,6 +724,7 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
                     &local_path,
                     &remote_url,
                     "是否删除已有仓库并重新克隆?",
+                    clone_mode,
                 )? {
                     return Ok(());
                 }
@@ -673,7 +739,7 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
                 // Empty directory — remove it so clone can proceed
                 std::fs::remove_dir(&local_path).ok();
                 println!("{}", "📥 正在克隆仓库...".cyan());
-                clone_with_retry(&remote_url, &local_path)?;
+                clone_with_retry(&remote_url, &local_path, clone_mode)?;
             } else {
                 println!("{}", "⚠️  目标目录已存在且不是 Git 仓库".yellow().bold());
                 println!("   路径: {}", local_path.display());
@@ -683,6 +749,7 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
                     &local_path,
                     &remote_url,
                     "是否删除该目录并重新克隆?",
+                    clone_mode,
                 )? {
                     return Ok(());
                 }
@@ -690,7 +757,7 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
         }
     } else {
         println!("{}", "📥 正在克隆仓库...".cyan());
-        clone_with_retry(&remote_url, &local_path)?;
+        clone_with_retry(&remote_url, &local_path, clone_mode)?;
     }
 
     println!("{}", "✓ 仓库克隆成功".green());
@@ -698,6 +765,18 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
     // Step 5: Initialize sync state
     sync::init_from_onboarding(&local_path, Some(&remote_url), true)
         .context("初始化同步状态失败")?;
+
+    let mut sync_scope = FilterConfig::load().unwrap_or_default().sync_scope;
+    if let Some(mode) = scope_mode {
+        sync_scope.mode = mode;
+        if mode == SyncScopeMode::Used {
+            sync_scope.pinned =
+                choose_projects(&local_path, use_project_name_only, &sync_scope.pinned)?;
+        }
+    } else if !joins_existing {
+        // A repository created just now was cloned in full.
+        sync_scope = Default::default();
+    }
 
     // Step 6: Filter preferences
     let exclude_attachments = Confirm::new("是否排除文件附件 (图片、PDF 等)?")
@@ -732,80 +811,7 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
         ..Default::default()
     };
 
-    // Step 7: Optional initial sync
-    if !skip_sync {
-        let do_sync = Confirm::new("是否立即同步?")
-            .with_default(true)
-            .with_help_message("将本地对话历史推送到远程仓库")
-            .prompt()
-            .unwrap_or(false);
-
-        if do_sync {
-            println!();
-            println!("{}", "🔄 正在同步...".cyan());
-
-            match sync::sync_bidirectional(
-                None,
-                None,
-                false,
-                false,
-                false,
-                crate::VerbosityLevel::Normal,
-            ) {
-                Ok(()) => {
-                    println!("{}", "✓ 同步完成".green());
-                }
-                Err(e) => {
-                    println!("{} {}", "⚠️  同步时出现问题:".yellow(), e);
-                    println!(
-                        "{}",
-                        format!("   可以稍后使用 '{} sync' 重试", BINARY_NAME).yellow()
-                    );
-                }
-            }
-        }
-    }
-
-    // Step 8: Configure auto-sync (hooks + wrapper)
-    println!();
-    let setup_auto_sync = Confirm::new("是否配置自动同步？")
-        .with_default(true)
-        .with_help_message("启动时自动拉取，退出时自动推送，无需手动执行命令")
-        .prompt()
-        .unwrap_or(false);
-
-    if setup_auto_sync {
-        println!();
-        println!("{}", "🔧 正在配置自动同步...".cyan());
-
-        // Install hooks
-        match crate::handlers::hooks::handle_hooks_install() {
-            Ok(()) => {}
-            Err(e) => {
-                println!("{} {}", "⚠️  Hooks 安装失败:".yellow(), e);
-            }
-        }
-
-        // Install wrapper
-        match crate::handlers::wrapper::handle_wrapper_install(false) {
-            Ok(wrapper_path) => {
-                println!();
-                println!("{}", "✓ 自动同步已配置".green());
-                println!();
-                println!("{}", "使用方式:".cyan());
-                println!(
-                    "   使用 {} 启动 Claude Code（替代 claude 命令）",
-                    "claude-sync".bold()
-                );
-                println!("   或添加别名: alias claude='{}'", wrapper_path.display());
-            }
-            Err(e) => {
-                println!("{} {}", "⚠️  Wrapper 安装失败:".yellow(), e);
-            }
-        }
-    }
-
-    // Step 9: Configure config sync (settings.json, CLAUDE.md, etc.)
+    // Step 7: Configure config sync (settings.json, CLAUDE.md, etc.)
     println!();
     let sync_config = Confirm::new("是否同步配置文件？")
         .with_default(true)
@@ -858,10 +864,85 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
         current.exclude_attachments = selected_exclude_attachments;
         current.exclude_older_than_days = selected_exclude_older_than_days;
         current.config_sync = selected_config_sync;
+        current.sync_scope = sync_scope;
         Ok(())
     })
     .context("保存配置失败")?;
     println!("{}", "✓ 配置已保存".green());
+
+    // Step 8: Optional initial sync. The configuration must already be on disk:
+    // sync reads it from there, not from this wizard.
+    if !skip_sync {
+        let do_sync = Confirm::new("是否立即同步?")
+            .with_default(true)
+            .with_help_message("将本地对话历史推送到远程仓库")
+            .prompt()
+            .unwrap_or(false);
+
+        if do_sync {
+            println!();
+            println!("{}", "🔄 正在同步...".cyan());
+
+            match sync::sync_bidirectional(
+                None,
+                None,
+                false,
+                false,
+                false,
+                crate::VerbosityLevel::Normal,
+            ) {
+                Ok(()) => {
+                    println!("{}", "✓ 同步完成".green());
+                }
+                Err(e) => {
+                    println!("{} {}", "⚠️  同步时出现问题:".yellow(), e);
+                    println!(
+                        "{}",
+                        format!("   可以稍后使用 '{} sync' 重试", BINARY_NAME).yellow()
+                    );
+                }
+            }
+        }
+    }
+
+    // Step 9: Configure auto-sync (hooks + wrapper)
+    println!();
+    let setup_auto_sync = Confirm::new("是否配置自动同步？")
+        .with_default(true)
+        .with_help_message("启动时自动拉取，退出时自动推送，无需手动执行命令")
+        .prompt()
+        .unwrap_or(false);
+
+    if setup_auto_sync {
+        println!();
+        println!("{}", "🔧 正在配置自动同步...".cyan());
+
+        // Install hooks
+        match crate::handlers::hooks::handle_hooks_install() {
+            Ok(()) => {}
+            Err(e) => {
+                println!("{} {}", "⚠️  Hooks 安装失败:".yellow(), e);
+            }
+        }
+
+        // Install wrapper
+        match crate::handlers::wrapper::handle_wrapper_install(false) {
+            Ok(wrapper_path) => {
+                println!();
+                println!("{}", "✓ 自动同步已配置".green());
+                println!();
+                println!("{}", "使用方式:".cyan());
+                println!(
+                    "   使用 {} 启动 Claude Code（替代 claude 命令）",
+                    "claude-sync".bold()
+                );
+                println!("   或添加别名: alias claude='{}'", wrapper_path.display());
+            }
+            Err(e) => {
+                println!("{} {}", "⚠️  Wrapper 安装失败:".yellow(), e);
+            }
+        }
+    }
 
     println!();
     println!("{}", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".green());

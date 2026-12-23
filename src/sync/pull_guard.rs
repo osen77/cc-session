@@ -27,6 +27,11 @@ pub(crate) struct PullGuardRegistry {
     state: PullGuardState,
 }
 
+/// Reason older versions recorded for remote sessions whose project does not
+/// exist on this device. Such sessions are skipped, never deferred, so these
+/// entries are dropped on the next reconcile.
+const LEGACY_NO_LOCAL_PROJECT_REASON: &str = "no matching local project";
+
 impl PullGuardRegistry {
     fn state_path() -> Result<PathBuf> {
         Ok(ConfigManager::config_dir()?.join("pull-guard.json"))
@@ -56,6 +61,10 @@ impl PullGuardRegistry {
     ) -> Result<()> {
         let _lock = FileLock::acquire(&Self::lock_path()?)?;
         let mut registry = Self::load()?;
+        registry
+            .state
+            .entries
+            .retain(|_, entry| entry.reason != LEGACY_NO_LOCAL_PROJECT_REASON);
         for (session_id, relative_path, fingerprint) in completed {
             if registry
                 .state

@@ -543,6 +543,12 @@ pub fn pull_history(
         }
     }
 
+    // After the fetch, because the remote may just have gained a project this
+    // device has; before anything is read, because hidden files look absent.
+    super::scope::ensure_projects(repo.as_ref(), &state.sync_repo_path, &filter, || {
+        super::scope::projects_in_scope(&filter)
+    })?;
+
     // ============================================================================
     // PROPAGATE INTENTIONAL DELETIONS
     // ============================================================================
@@ -1254,21 +1260,27 @@ pub fn pull_history(
                 .unwrap_or("unknown");
             validate_project_component(project_name)?;
 
-            let Some(local_project_dir) = super::discovery::find_mapped_local_project_by_name(
+            let mut local_matches = super::discovery::find_mapped_local_projects_by_name(
                 &claude_dir,
                 &root_mappings,
                 project_name,
-            )?
-            else {
+            )?;
+            let ambiguous = local_matches.len() > 1;
+            let local_project_dir = if ambiguous { None } else { local_matches.pop() };
+            let Some(local_project_dir) = local_project_dir else {
                 log::debug!(
                     "No matching local project found for '{}', skipping",
                     project_name
                 );
                 skipped_no_local_match += 1;
-                incomplete_reasons.insert(
-                    remote_session.session_id.clone(),
-                    "no matching local project".to_string(),
-                );
+                // A project this device does not have is a normal skip. Only an
+                // ambiguous target is unfinished work.
+                if ambiguous {
+                    incomplete_reasons.insert(
+                        remote_session.session_id.clone(),
+                        "ambiguous local project".to_string(),
+                    );
+                }
                 let identity = SessionIdentity {
                     source: SessionSource::Claude,
                     session_id: remote_session.session_id.clone(),
@@ -1291,7 +1303,7 @@ pub fn pull_history(
                 skipped_no_local_match += 1;
                 incomplete_reasons.insert(
                     remote_session.session_id.clone(),
-                    "no matching local project".to_string(),
+                    "remote session path has no filename".to_string(),
                 );
                 let identity = SessionIdentity {
                     source: SessionSource::Claude,

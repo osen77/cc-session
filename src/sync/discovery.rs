@@ -360,7 +360,22 @@ pub(crate) fn find_mapped_local_project_by_name(
     mappings: &[crate::project_roots::ProjectRootMapping],
     name: &str,
 ) -> Result<Option<PathBuf>> {
-    let mut matched = None;
+    let mut matches = find_mapped_local_projects_by_name(projects, mappings, name)?;
+    Ok(if matches.len() == 1 {
+        matches.pop()
+    } else {
+        None
+    })
+}
+
+/// Every local project directory that maps to `name`, so callers can tell
+/// "absent on this device" (empty) from "ambiguous" (more than one).
+pub(crate) fn find_mapped_local_projects_by_name(
+    projects: &Path,
+    mappings: &[crate::project_roots::ProjectRootMapping],
+    name: &str,
+) -> Result<Vec<PathBuf>> {
+    let mut matched = Vec::new();
     for root in crate::project_roots::enumerate(projects, mappings)? {
         let matches = match get_project_name_from_dir(&root.physical_root) {
             Some(cwd_name) => cwd_name == name,
@@ -369,17 +384,14 @@ pub(crate) fn find_mapped_local_project_by_name(
             }
         };
         if matches {
-            if matched.is_some() {
-                return Ok(None);
-            }
-            matched = Some(root.logical_root);
+            matched.push(root.logical_root);
         }
     }
     Ok(matched)
 }
 
 /// Extract the real project name from a local project directory by reading its JSONL files.
-fn get_project_name_from_dir(dir_path: &Path) -> Option<String> {
+pub(crate) fn get_project_name_from_dir(dir_path: &Path) -> Option<String> {
     validate_directory_root(dir_path).ok()?;
     let files = std::fs::read_dir(dir_path).ok()?;
     for file_entry in files.filter_map(|file| file.ok()) {
@@ -488,29 +500,41 @@ pub fn check_directory_structure_consistency(
     sync_repo_projects_dir: &Path,
     use_project_name_only: bool,
 ) -> DirectoryStructureCheck {
-    let mut full_path_dirs = Vec::new();
-    let mut project_name_dirs = Vec::new();
-
+    let mut names = Vec::new();
     if let Ok(entries) = std::fs::read_dir(sync_repo_projects_dir) {
         for entry in entries.filter_map(|e| e.ok()) {
             let path = entry.path();
             if path.is_dir() {
                 if let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) {
-                    // Skip hidden directories
-                    if dir_name.starts_with('.') {
-                        continue;
-                    }
-
-                    // Check if it looks like a full path (starts with - and contains multiple -)
-                    // e.g., -Users-abc-Documents-project
-                    let dash_count = dir_name.matches('-').count();
-                    if dir_name.starts_with('-') && dash_count >= 3 {
-                        full_path_dirs.push(dir_name.to_string());
-                    } else {
-                        project_name_dirs.push(dir_name.to_string());
-                    }
+                    names.push(dir_name.to_string());
                 }
             }
+        }
+    }
+    check_directory_names(names, use_project_name_only)
+}
+
+/// [`check_directory_structure_consistency`] for names from another source, e.g.
+/// git history when the working tree holds only some projects.
+pub(crate) fn check_directory_names(
+    names: impl IntoIterator<Item = String>,
+    use_project_name_only: bool,
+) -> DirectoryStructureCheck {
+    let mut full_path_dirs = Vec::new();
+    let mut project_name_dirs = Vec::new();
+    for dir_name in names {
+        // Skip hidden directories
+        if dir_name.starts_with('.') {
+            continue;
+        }
+
+        // Check if it looks like a full path (starts with - and contains multiple -)
+        // e.g., -Users-abc-Documents-project
+        let dash_count = dir_name.matches('-').count();
+        if dir_name.starts_with('-') && dash_count >= 3 {
+            full_path_dirs.push(dir_name);
+        } else {
+            project_name_dirs.push(dir_name);
         }
     }
 

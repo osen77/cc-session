@@ -2272,6 +2272,7 @@ pub fn delete_session_with_commit(session: &SessionSummary, reason: DeleteReason
             bail!("另一个同步正在进行，未删除会话；请稍后重试")
         }
     };
+    crate::sync::scope::ensure_files(&state, &filter, [repo_rel.clone()]).context("未删除会话")?;
 
     let projects_dir = state.sync_repo_path.join(&filter.sync_subdirectory);
     // Validate the untrusted sync root before changing the local file. This
@@ -3168,6 +3169,15 @@ fn cleanup_sessions_interactive(project: &ProjectSummary) -> Result<usize> {
                 },
                 None => None,
             };
+
+            // Before the first local deletion: a repo copy hidden by on-demand
+            // sync would otherwise look like it was never pushed.
+            if let Some(ref st) = state {
+                let files = filtered_sessions
+                    .iter()
+                    .filter_map(|session| repo_relative_path(session, &filter).ok().flatten());
+                crate::sync::scope::ensure_files(st, &filter, files).context("已取消本次清理")?;
+            }
 
             let mut deleted_count = 0;
             let mut records: Vec<DeletionRecord> = Vec::new();
@@ -5705,6 +5715,9 @@ pub fn handle_session_restore_with_source(
     let filter = FilterConfig::load()?;
     let claude_dir = claude_projects_dir()?;
     validate_directory_root(&claude_dir)?;
+    let partial_checkout = crate::sync::scope::prepare_restore(&state, &filter, session_id)?;
+    let scope_hint =
+        "只查找了同步范围内的项目；其他项目用 `ccs session restore <会话ID>` 恢复，或用 `ccs scope` 加入范围";
     let remote_projects_path = state.sync_repo_path.join(&filter.sync_subdirectory);
 
     if !remote_projects_path.exists() {
@@ -5744,6 +5757,9 @@ pub fn handle_session_restore_with_source(
         println!();
         println!("{}", "No missing sessions found in sync repo.".green());
         println!("{}", "Your local directory is fully up to date.".dimmed());
+        if partial_checkout {
+            println!("{}", scope_hint.dimmed());
+        }
         return Ok(());
     }
 
@@ -5813,6 +5829,9 @@ pub fn handle_session_restore_with_source(
         "Restore:".cyan().bold(),
         missing_summaries.len()
     );
+    if partial_checkout {
+        println!("{}", scope_hint.dimmed());
+    }
     println!();
 
     let mut options = Vec::new();

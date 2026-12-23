@@ -15,6 +15,7 @@ claude-code-sync/
 │   │   ├── session_write.rs # snapshot 基线、append-only 与 no-clobber 写入
 │   │   ├── pull_guard.rs    # 未完成 pull 的远端 revision 推送保护
 │   │   ├── push.rs          # 推送本地变更
+│   │   ├── scope.rs         # 按需同步：检出范围计算与写仓库前的扩圈保护
 │   │   ├── delete_unlock.rs # 限时删除放行窗口
 │   │   ├── init.rs          # 仓库初始化
 │   │   ├── state.rs         # 同步状态管理
@@ -27,10 +28,10 @@ claude-code-sync/
 │   │   ├── classifier.rs    # 保守纯分类器与硬保护
 │   │   ├── state.rs         # source-qualified registry、锁与 pending journal
 │   │   └── recycle.rs       # 三来源 no-clobber 回收/恢复/purge
-│   ├── scm/                 # 版本控制抽象层（git.rs / hg.rs / lfs.rs）
+│   ├── scm/                 # 版本控制抽象层（git.rs / hg.rs / lfs.rs / sparse.rs）
 │   ├── merge.rs / conflict.rs / interactive_conflict.rs
 │   ├── nav_select.rs        # 自研交互菜单组件
-│   ├── handlers/            # session/search.rs 为 search 子模块；setup / update / automate / config_sync / platform_filter / session / hooks / wrapper / unlock_delete
+│   ├── handlers/            # session/search.rs 为 search 子模块；setup / scope / update / automate / config_sync / platform_filter / session / hooks / wrapper / unlock_delete
 │   ├── history/ / undo/ / filter.rs / config.rs
 └── docs/
     └── user-guide.md        # 用户指南
@@ -94,6 +95,15 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 排序依次比较：AND 优先于 OR，消息证据优先于只有工具输出的证据，当前会话（`CLAUDE_CODE_SESSION_ID`）排最后，最后按 score（时间、命中量、邻近度，当前项目 +0.15）。
 - 项目范围：`-p` 与交互菜单的项目内搜索走 `ProjectSearchScope`，范围是项目本身，再加上 cwd 落在该项目某个 cwd 子目录下的会话。cwd 按 `/` 和 `\` 拆分做组件前缀比较，home 及其祖先不作为根。因此 `-p` 时先全量扫描再过滤。`list`/计数仍走 `project_name_matches` 精确匹配。
 - 输出：`-n` 按会话数截断，每个会话最多 3 条；零命中时给 `fallback`（当前项目最近会话）和 `hint`。只有在全来源、无 `-p`、非 `--active-only`、扫描没降级时才 GC 孤儿索引。
+
+### 8. 按需同步 (`sync/scope.rs`, `scm/sparse.rs`, `handlers/scope.rs`)
+- 配置 `[sync_scope]`（`mode = all | used`、`pinned`）只在本机。范围 = 本机已有项目 ∪ `pinned`，项目名口径与 push 的 `compute_relative_path` 一致。实现是 git 部分克隆加 cone 稀疏检出。
+- **不变量**：任何读写仓库 `projects/` 的路径，必须先调用 `scope::ensure_projects`（或 `ensure_files` / `prepare_restore`），再 discover，再写。圈外路径能写成功，但 `git add -A` 不报错也不暂存，推送看似成功实际漏传；之后一旦扩圈，这份旧内容会被提交，覆盖远端历史。扩圈失败即返回错误，不写仓库。现有调用点：push、pull（fetch 之后、读 tombstone 之前）、会话删除、批量清理、restore。
+- 保护看仓库的实际稀疏状态，不看配置，所以配置丢失或手改也不会失效；全量检出时直接返回，all 模式行为不变。扩圈只增不减，只有 `ccs scope used` 会缩圈。
+- cone 固定包含 `_configs` 和 `.ccs`（`deletions.json` 在 `.ccs/` 下，不在仓库根）。ccs 若要写仓库的其他顶层目录，必须加进 `BASE_DIRS`。
+- 圈外文件在工作区里已被改动时拒绝扩圈，因为 `git sparse-checkout add` 会保留那份内容。
+- 判断“仓库里有没有”用 `scope::repo_projects`（读 git tree），不能看工作区。部分克隆的 `git pull` 带 `--no-stat`，否则 diffstat 会把圈外变更的内容也下载下来。
+- 后端不支持时 `Scm::sparse()` 返回 `None`，used 模式直接报错。
 
 ## 单元测试与调试清单
 

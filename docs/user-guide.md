@@ -134,10 +134,11 @@ ccs setup
 1. 选择同步模式（多设备/单设备）
 2. 输入或创建远程仓库
 3. 设置本地备份目录
-4. 设置过滤选项（排除附件、旧对话）
-5. 可选执行首次同步
-6. 配置自动同步（推荐）- 启动时自动拉取，退出时自动推送
-7. 配置跨设备配置同步
+4. 选择同步范围（仅在克隆已有仓库时）
+5. 设置过滤选项（排除附件、旧对话）
+6. 配置跨设备配置同步
+7. 可选执行首次同步，按上面的选择进行
+8. 配置自动同步（推荐）- 启动时自动拉取，退出时自动推送
 
 ### 大文件过滤与 pull 保护
 
@@ -167,6 +168,36 @@ ccs init \
   --local ~/claude-history-backup \
   --remote https://github.com/YOUR_USERNAME/claude-code-history.git \
   --clone
+```
+
+### 按需同步：只保留用到的项目
+
+一台主力机保存全部项目，其他设备只取用到的。`ccs setup` 克隆已有仓库时会询问同步范围，之后随时可以改：
+
+```bash
+ccs scope                        # 交互选择；非终端环境下等同 --show
+ccs scope --show                 # 查看范围和未同步的项目
+ccs scope used                   # 只同步用到的
+ccs scope used --add foo,bar     # 再加入本机没有的项目
+ccs scope used --remove foo
+ccs scope all                    # 恢复全部
+```
+
+“用到的”是本机已有的项目，加上你额外加入的项目。规则如下：
+
+- 本机新建了一个仓库里已有的项目时，下次 pull 或 push 会先取回它的远端历史，再合并或写入，不会覆盖。
+- 取不回历史时（例如离线），push、pull、删除和恢复会停下来报错，同步仓库不写入任何内容。
+- 范围外的项目不会被当成已删除，`push --prune` 也不会动它们。
+- 恢复范围外的会话用 `ccs session restore <会话ID>`。
+- 切换前仓库里不能有未提交的改动，先运行 `ccs push`。
+- 从全量切到按需只减少检出的文件，已下载的历史仍占磁盘；要释放空间，删除本地同步仓库后重新运行 `ccs setup`。
+
+设置只保存在本机的 `config.toml`，不随设备配置同步。仅支持 git 仓库。
+
+```toml
+[sync_scope]
+mode = "used"
+pinned = ["foo", "bar"]
 ```
 
 ### 验证配置
@@ -713,6 +744,7 @@ ccs unlock-delete --off           # 提前关闭
 | `ccs pull` | 拉取远程更新 |
 | `ccs push` | 推送本地更新 |
 | `ccs status` | 查看同步状态 |
+| `ccs scope` | 选择这台设备同步哪些项目 |
 | `ccs automate` | 配置自动同步 |
 | `ccs session` | 交互式会话管理 |
 | `ccs session list` | 列出所有会话 |
@@ -869,7 +901,7 @@ RUST_LOG=off ccs session list
 
 ### 问题 1：No matching local project found
 
-**原因：** 本地没有该项目或路径解析失败
+**原因：** 本地没有该项目或路径解析失败。本机没有的项目会正常跳过，不影响 `ccs sync` 继续推送
 
 **解决：**
 1. 在本地用 Claude Code 打开该项目

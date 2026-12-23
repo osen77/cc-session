@@ -275,6 +275,17 @@ enum Commands {
         action: HistoryAction,
     },
 
+    /// Choose which projects this device keeps in sync
+    #[command(args_conflicts_with_subcommands = true)]
+    Scope {
+        /// Show the current scope without changing it
+        #[arg(long)]
+        show: bool,
+
+        #[command(subcommand)]
+        action: Option<ScopeAction>,
+    },
+
     /// Interactive setup wizard for first-time configuration
     Setup {
         /// Skip the initial sync after setup
@@ -405,6 +416,23 @@ enum Commands {
         /// Show remaining time / whether the window is active
         #[arg(long)]
         status: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ScopeAction {
+    /// Keep every project
+    All,
+
+    /// Keep only projects used on this device, plus the ones you add
+    Used {
+        /// Also keep these projects (comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        add: Vec<String>,
+
+        /// Stop keeping these added projects (comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        remove: Vec<String>,
     },
 }
 
@@ -835,6 +863,7 @@ fn main() -> Result<()> {
         Commands::Session { .. }
             | Commands::Config { .. }
             | Commands::Status { .. }
+            | Commands::Scope { .. }
             | Commands::Report { .. }
             | Commands::History { .. }
             | Commands::Hooks { .. }
@@ -1185,6 +1214,11 @@ fn main() -> Result<()> {
             HistoryAction::Clear => {
                 handle_history_clear()?;
             }
+        },
+        Commands::Scope { show, action } => match action {
+            Some(ScopeAction::All) => handlers::scope::use_all()?,
+            Some(ScopeAction::Used { add, remove }) => handlers::scope::use_used(&add, &remove)?,
+            None => handlers::scope::handle_scope(show)?,
         },
         Commands::Setup { skip_sync } => {
             handle_setup(skip_sync)?;

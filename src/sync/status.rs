@@ -87,10 +87,18 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
     if remote_projects_dir.exists() {
         validate_sync_projects_root(&state.sync_repo_path, &remote_projects_dir)?;
         let remote_session_count = count_unique_sessions(&remote_projects_dir, &filter)?;
-        println!(
-            "  同步仓库: {} 个会话",
-            remote_session_count.to_string().cyan()
-        );
+        if super::scope::is_partial_checkout(repo.as_ref())? {
+            println!(
+                "  同步仓库: {} 个会话（仅同步范围内；仓库共 {} 个项目，见 `ccs scope --show`）",
+                remote_session_count.to_string().cyan(),
+                super::scope::repo_projects(repo.as_ref(), &filter)?.len()
+            );
+        } else {
+            println!(
+                "  同步仓库: {} 个会话",
+                remote_session_count.to_string().cyan()
+            );
+        }
     }
 
     // Config sync info
