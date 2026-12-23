@@ -40,7 +40,8 @@ use crate::path_security::{
 use crate::scm;
 use crate::session_cache::{
     fingerprint_file, fingerprint_trust_cutoff_secs, merge_scan_with_report, CacheDelta,
-    CacheFileState, CacheRemoval, CacheRetention, CacheUpsert, CachedEntry, SessionIndexCache,
+    CacheFileState, CacheRemoval, CacheRetention, CacheUpsert, CachedEntry, FileFingerprint,
+    SessionIndexCache,
 };
 use crate::session_diagnostics::{
     error_kind_from_error, legacy_io_warning, legacy_io_warning_from_error, ScanDiagnostics,
@@ -1002,12 +1003,58 @@ fn cache_mtime_from_modified(modified: std::io::Result<std::time::SystemTime>) -
     i64::try_from(duration.as_secs()).ok()
 }
 
+/// Fingerprint measured ahead of the serial scan, with the file state it belongs to.
+struct PrefetchedFingerprint {
+    len: u64,
+    modified: std::time::SystemTime,
+    fingerprint: FileFingerprint,
+}
+
+type FingerprintPrefetch = HashMap<PathBuf, PrefetchedFingerprint>;
+
+/// Hash recently modified session files in parallel.
+///
+/// Files inside the trust window must be re-read on every scan, and doing that one at
+/// a time dominated scan latency. State is captured before hashing; the scan only uses
+/// a result whose size and mtime still match, and re-reads the file otherwise. Errors
+/// are dropped here so the serial scan hits and reports them itself.
+fn prefetch_recent_fingerprints<'a>(paths: impl Iterator<Item = &'a Path>) -> FingerprintPrefetch {
+    use rayon::prelude::*;
+    let cutoff = fingerprint_trust_cutoff_secs();
+    let recent: Vec<(&Path, u64, std::time::SystemTime)> = paths
+        .filter(|path| path.extension().and_then(|s| s.to_str()) == Some("jsonl"))
+        .filter_map(|path| {
+            let metadata = fs::symlink_metadata(path).ok()?;
+            let modified = metadata.modified().ok()?;
+            let mtime_secs = cache_mtime_from_modified(Ok(modified))?;
+            (metadata.file_type().is_file() && mtime_secs >= cutoff)
+                .then_some((path, metadata.len(), modified))
+        })
+        .collect();
+    recent
+        .into_par_iter()
+        .filter_map(|(path, len, modified)| {
+            let fingerprint = fingerprint_file(path).ok()?;
+            Some((
+                path.to_path_buf(),
+                PrefetchedFingerprint {
+                    len,
+                    modified,
+                    fingerprint,
+                },
+            ))
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn inspect_candidate_file(
     root: &Path,
     file_path: &Path,
     filter: &FilterConfig,
     source: &str,
     cache: &SessionIndexCache,
+    prefetched: &FingerprintPrefetch,
     tracker: &mut SourceScanTracker,
     diagnostics: &mut ScanDiagnostics,
 ) -> Option<CandidateFile> {
@@ -1131,7 +1178,11 @@ fn inspect_candidate_file(
     }
 
     let fingerprint_started = Instant::now();
-    let fingerprint = match fingerprint_file(file_path) {
+    let ready = prefetched
+        .get(file_path)
+        .filter(|ready| ready.len == metadata.len() && ready.modified == modified)
+        .map(|ready| ready.fingerprint.clone());
+    let fingerprint = match ready.map_or_else(|| fingerprint_file(file_path), Ok) {
         Ok(fingerprint) => fingerprint,
         Err(error) => {
             tracker.mark_incomplete(source);
@@ -1343,15 +1394,33 @@ fn scan_claude_summaries_cached(
             return Ok(());
         }
     };
-    for project in project_entries {
+    let walked: Vec<_> = project_entries
+        .into_iter()
+        .filter(|project| !project.project_dir.starts_with('.'))
+        .map(|project| {
+            let entries: Vec<_> = WalkDir::new(&project.physical_root)
+                .follow_links(false)
+                .into_iter()
+                .collect();
+            (project, entries)
+        })
+        .collect();
+    let prefetch_started = Instant::now();
+    let prefetched = prefetch_recent_fingerprints(
+        walked
+            .iter()
+            .flat_map(|(_, entries)| entries.iter().flatten().map(|entry| entry.path())),
+    );
+    diagnostics.fingerprint_ms = diagnostics
+        .fingerprint_ms
+        .saturating_add(elapsed_millis(prefetch_started));
+
+    for (project, entries) in walked {
         let project_path = project.physical_root;
         let dir_name = project.project_dir.as_str();
-        if dir_name.starts_with('.') {
-            continue;
-        }
 
         let mut dir_project_name: Option<String> = None;
-        for entry in WalkDir::new(&project_path).follow_links(false).into_iter() {
+        for entry in entries {
             if entry.is_err() {
                 tracker.mark_incomplete("claude");
             }
@@ -1365,6 +1434,7 @@ fn scan_claude_summaries_cached(
                 &filter,
                 "claude",
                 cache,
+                &prefetched,
                 tracker,
                 diagnostics,
             ) else {
@@ -1542,6 +1612,7 @@ fn scan_codex_summaries_cached(
             &filter,
             "codex",
             cache,
+            &FingerprintPrefetch::new(),
             tracker,
             diagnostics,
         ) else {
@@ -1670,7 +1741,16 @@ fn scan_omp_summaries_cached(
         };
         let file_path = entry.path();
         let Some(candidate) =
-            inspect_candidate_file(root, file_path, &filter, "omp", cache, tracker, diagnostics)
+            inspect_candidate_file(
+                root,
+                file_path,
+                &filter,
+                "omp",
+                cache,
+                &FingerprintPrefetch::new(),
+                tracker,
+                diagnostics,
+            )
         else {
             continue;
         };
@@ -3821,37 +3901,6 @@ fn is_compaction_recap(text: &str) -> bool {
     text.starts_with("This session is being continued from a previous conversation")
 }
 
-fn extract_recent_user_messages(
-    session: &ConversationSession,
-    count: usize,
-    min_chars: usize,
-) -> Vec<String> {
-    let mut messages = Vec::new();
-
-    for entry in session.entries.iter().rev() {
-        if messages.len() >= count {
-            break;
-        }
-
-        if entry.entry_type != "user" || ConversationSession::is_tool_result_entry(entry) {
-            continue;
-        }
-
-        if let Some(msg) = &entry.message {
-            if let Some(text) = ConversationSession::extract_user_text(msg) {
-                let text = text.replace('\n', " ");
-                let text = text.trim().to_string();
-                if text.chars().count() >= min_chars && !is_compaction_recap(&text) {
-                    messages.push(truncate_chars(&text, 100));
-                }
-            }
-        }
-    }
-
-    messages.reverse();
-    messages
-}
-
 /// Overview of all projects with recent session context
 pub fn handle_session_overview(
     recent_count: usize,
@@ -3899,7 +3948,6 @@ pub fn handle_session_overview(
         return Ok(());
     }
 
-    let mut overviews: Vec<ProjectOverview> = Vec::new();
     let total_sessions = sessions.len();
 
     let mut groups: Vec<(String, Vec<SessionSummary>)> = Vec::new();
@@ -3914,15 +3962,17 @@ pub fn handle_session_overview(
         }
     }
 
-    for (project_name, mut project_sessions) in groups {
+    // Projects are independent and dominated by file reads; collect keeps their order.
+    use rayon::prelude::*;
+    let build_overview = |(project_name, mut project_sessions): (String, Vec<SessionSummary>)| {
         project_sessions.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
         let project_path = project_sessions
             .iter()
             .find(|s| s.source == "claude")
             .and_then(|s| {
-                ConversationSession::from_file(&s.file_path)
+                crate::parser::first_entry_value(&s.file_path, |entry| entry.cwd.clone())
                     .ok()
-                    .and_then(|conv| conv.cwd().map(|c| c.to_string()))
+                    .flatten()
             })
             .or_else(|| {
                 project_sessions
@@ -3976,7 +4026,7 @@ pub fn handle_session_overview(
             })
             .unwrap_or_default();
 
-        overviews.push(ProjectOverview {
+        ProjectOverview {
             name: project_name,
             path: project_path,
             description,
@@ -3986,8 +4036,9 @@ pub fn handle_session_overview(
                 .and_then(|s| s.last_activity.clone()),
             recent_sessions,
             memory,
-        });
-    }
+        }
+    };
+    let overviews: Vec<ProjectOverview> = groups.into_par_iter().map(build_overview).collect();
 
     if json_output {
         let payload = attach_scan_diagnostics(
@@ -4685,9 +4736,13 @@ fn extract_recent_messages_for_summary(
         return messages;
     }
 
-    ConversationSession::from_file(&session.file_path)
-        .map(|conv| extract_recent_user_messages(&conv, count, min_chars))
-        .unwrap_or_default()
+    crate::parser::recent_user_texts(&session.file_path, count, |text| {
+        let text = text.replace('\n', " ");
+        let text = text.trim();
+        (text.chars().count() >= min_chars && !is_compaction_recap(text))
+            .then(|| truncate_chars(text, 100))
+    })
+    .unwrap_or_default()
 }
 
 /// Flush accumulated assistant texts and tools into a single DisplayMessage.
@@ -6320,6 +6375,7 @@ mod tests {
             &FilterConfig::no_size_limit(),
             "claude",
             &SessionIndexCache::empty(),
+            &FingerprintPrefetch::new(),
             &mut tracker,
             &mut diagnostics,
         )
@@ -6344,6 +6400,7 @@ mod tests {
             &FilterConfig::no_size_limit(),
             "claude",
             &SessionIndexCache::empty(),
+            &FingerprintPrefetch::new(),
             &mut tracker,
             &mut diagnostics,
         );
@@ -6356,6 +6413,33 @@ mod tests {
             diagnostics.warnings[0].error_kind,
             ScanWarningErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn prefetched_fingerprint_is_ignored_once_the_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        fs::write(&path, "{}\n").unwrap();
+        let prefetched = prefetch_recent_fingerprints([path.as_path()].into_iter());
+        assert_eq!(prefetched.len(), 1);
+        let inspect = |prefetched: &FingerprintPrefetch| {
+            inspect_candidate_file(
+                dir.path(),
+                &path,
+                &FilterConfig::no_size_limit(),
+                "claude",
+                &SessionIndexCache::empty(),
+                prefetched,
+                &mut SourceScanTracker::default(),
+                &mut ScanDiagnostics::new(),
+            )
+            .unwrap()
+            .content_fingerprint
+        };
+        assert_eq!(inspect(&prefetched), fingerprint_file(&path).unwrap().digest);
+
+        fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
+        assert_eq!(inspect(&prefetched), fingerprint_file(&path).unwrap().digest);
     }
 
     #[test]
@@ -6373,6 +6457,7 @@ mod tests {
             &FilterConfig::no_size_limit(),
             "claude",
             &SessionIndexCache::empty(),
+            &FingerprintPrefetch::new(),
             &mut tracker,
             &mut diagnostics,
         )
@@ -7919,6 +8004,7 @@ mod tests {
             &FilterConfig::no_size_limit(),
             "claude",
             &SessionIndexCache::empty(),
+            &FingerprintPrefetch::new(),
             &mut tracker,
             &mut diagnostics,
         )

@@ -941,6 +941,81 @@ pub(crate) fn first_entry_value<T>(
     Ok(None)
 }
 
+/// Return the last `count` user messages accepted by `pick`, oldest first.
+///
+/// Reads the file backwards and stops once `count` is reached, so a caller that wants
+/// the latest prompts of a long session does not parse the whole transcript. Tool
+/// results are also `user` entries and make up most of the bytes; lines that cannot
+/// hold user text are skipped before JSON parsing.
+pub(crate) fn recent_user_texts(
+    path: &Path,
+    count: usize,
+    mut pick: impl FnMut(&str) -> Option<String>,
+) -> Result<Vec<String>> {
+    let has = |line: &[u8], token: &str| memchr::memmem::find(line, token.as_bytes()).is_some();
+    let mut picked = Vec::new();
+    if count == 0 {
+        return Ok(picked);
+    }
+    for_each_line_reversed(path, |line| {
+        if !has(line, "\"user\"") || (has(line, "\"tool_result\"") && !has(line, "\"text\"")) {
+            return true;
+        }
+        let Ok(entry) = serde_json::from_slice::<ConversationEntry>(line) else {
+            return true;
+        };
+        if entry.entry_type != "user" || ConversationSession::is_tool_result_entry(&entry) {
+            return true;
+        }
+        let text = entry
+            .message
+            .as_ref()
+            .and_then(ConversationSession::extract_user_text);
+        picked.extend(text.and_then(|text| pick(&text)));
+        picked.len() < count
+    })?;
+    picked.reverse();
+    Ok(picked)
+}
+
+/// Visit the non-empty lines of a file from last to first until `visit` returns false.
+fn for_each_line_reversed(path: &Path, mut visit: impl FnMut(&[u8]) -> bool) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    const BLOCK: u64 = 1024 * 1024;
+
+    let mut file =
+        File::open(path).with_context(|| format!("Failed to open file: {}", path.display()))?;
+    let mut position = file.metadata()?.len();
+    // Bytes from `position` to the end of the line that is still missing its start,
+    // stored as blocks in reverse order so a very long line is joined only once.
+    let mut tail: Vec<Vec<u8>> = Vec::new();
+    while position > 0 {
+        let start = position.saturating_sub(BLOCK);
+        let mut block = vec![0; (position - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut block)
+            .with_context(|| format!("Failed to read file: {}", path.display()))?;
+        position = start;
+
+        while let Some(newline) = memchr::memrchr(b'\n', &block) {
+            let mut line = block.split_off(newline + 1);
+            block.pop();
+            for part in tail.drain(..).rev() {
+                line.extend_from_slice(&part);
+            }
+            if !line.trim_ascii().is_empty() && !visit(&line) {
+                return Ok(());
+            }
+        }
+        tail.push(block);
+    }
+    let line: Vec<u8> = tail.into_iter().rev().flatten().collect();
+    if !line.trim_ascii().is_empty() {
+        visit(&line);
+    }
+    Ok(())
+}
+
 /// Extract file basename hint from a tool_use block's input.file_path.
 fn extract_file_hint(block: &Value) -> Option<&str> {
     block
@@ -1999,5 +2074,48 @@ not-json
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn reversed_lines_match_forward_order_across_block_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lines");
+        // Longer than two read blocks, so one line spans several of them.
+        let long = "x".repeat(2 * 1024 * 1024 + 7);
+        for ending in ["", "\n"] {
+            let lines = ["first", long.as_str(), "", "middle", &long[..1024 * 1024], "last"];
+            std::fs::write(&path, lines.join("\n") + ending).unwrap();
+            let mut seen = Vec::new();
+            for_each_line_reversed(&path, |line| {
+                seen.push(String::from_utf8(line.to_vec()).unwrap());
+                true
+            })
+            .unwrap();
+            seen.reverse();
+            let expected: Vec<_> = lines.into_iter().filter(|line| !line.is_empty()).collect();
+            assert!(seen == expected);
+        }
+    }
+
+    #[test]
+    fn recent_user_texts_keeps_prompts_and_skips_tool_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"one"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"two"}]}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":"the \"user\" asked"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"out"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"nested"}]}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"out"},{"type":"text","text":"three"}]}}"#,
+            r#"{"type":"user","message":"#,
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let recent = |count| {
+            recent_user_texts(&path, count, |text| Some(text.to_string())).unwrap()
+        };
+        assert_eq!(recent(2), ["two", "three"]);
+        assert_eq!(recent(9), ["one", "two", "three"]);
+        assert!(recent(0).is_empty());
     }
 }

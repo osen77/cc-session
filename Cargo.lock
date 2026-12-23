@@ -226,6 +226,7 @@ dependencies = [
  "inquire",
  "libc",
  "log",
+ "memchr",
  "rayon",
  "regex",
  "rstest",
