@@ -594,6 +594,29 @@ ccs session keep <session-id>
 
 ### 测试会话维护
 
+**清理无用会话。** `ccs session clean` 找出空会话、临时目录里跑的会话和脚本调用，按项目分组，勾选后移入回收区：
+
+```bash
+ccs session clean                 # 多选菜单；非终端环境只预览
+ccs session clean --dry-run       # 只看会清理什么（加 --json 输出完整清单）
+ccs session clean --yes           # 不询问，只清理默认勾选的部分
+ccs session clean -p my-project -s claude
+ccs session clean --yes --remote  # 同时从同步仓库删除，让其他设备也删
+```
+
+| 类别 | 条件 | 默认勾选 |
+|---|---|---|
+| 空会话 | 没有用户消息，也没有助手消息 | 是 |
+| 临时目录 | 工作目录在 `/tmp`、`/var/folders` 等临时目录下 | 是 |
+| 脚本调用 | 由 `claude -p` 或 SDK 启动，用户与助手记录（含工具调用）不超过 6 条 | 是 |
+| 较长的脚本调用 | 同上，但超过 6 条 | 否 |
+| 项目目录已不存在 | 目录没了，且该项目不超过 2 个会话 | 否 |
+| 零散小项目 | 项目不超过 2 个会话，且用户消息不超过 2 条 | 否 |
+
+24 小时内有活动的、`keep` 过的、有自定义标题的和当前会话不会列出，Agy 会话只读，也不处理。会话的附属目录（子代理记录、工具输出）跟随主文件一起移动，`ccs session restore <id>` 一起恢复并把会话标记为保留。回收区在 ccs 配置目录的 `session-recycle/` 下；会话存在另一块磁盘时，移动会占用配置目录所在磁盘的空间，不够时不会动任何文件。
+
+`--remote` 只提交到本地同步仓库，下次 `push` 后其他设备才会删除。之后恢复会话时会一并撤销这条删除记录。
+
 Session maintenance 默认关闭。执行 `ccs session maintain --enable` 后，`list`、`projects`、`overview` 和交互界面等路径会惰性推进文件动作，不安装后台进程；`search`/`show` 只读取并展示现有维护状态。默认采用保守分类器，宁可漏判也不根据单一弱信号误伤：
 
 1. 会话最后活动满 **24 小时**后，满足分类阈值才进入 `hidden`；
@@ -728,6 +751,7 @@ ccs unlock-delete --off           # 提前关闭
 | `ccs session delete <id>` | 删除会话 |
 | `ccs session restore <id>` | 恢复本地回收或同步仓库中的会话 |
 | `ccs session ignore` | 选择搜索时默认跳过的项目 |
+| `ccs session clean` | 找出并回收空会话、临时会话和脚本调用 |
 | `ccs session maintain` | 开启、关闭、查看、预演或执行测试会话维护 |
 | `ccs session explain <id>` | 查看 lifecycle、score、reason codes 与下一次转换 |
 | `ccs session keep <id>` | 恢复并保护会话，避免自动维护 |

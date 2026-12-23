@@ -58,11 +58,21 @@ impl ClassifierPolicy {
     }
 }
 
+/// Temporary directories of this machine: the usual ones plus the configured one.
+pub(crate) fn temporary_roots() -> Vec<PathBuf> {
+    let mut roots = default_temporary_roots();
+    roots.push(std::env::temp_dir());
+    roots
+}
+
 fn default_temporary_roots() -> Vec<PathBuf> {
     vec![
         PathBuf::from("/tmp"),
         PathBuf::from("/private/tmp"),
         PathBuf::from("/var/tmp"),
+        // Per-user temporary directories of macOS.
+        PathBuf::from("/var/folders"),
+        PathBuf::from("/private/var/folders"),
         PathBuf::from(r"C:\Temp"),
         PathBuf::from(r"C:\Windows\Temp"),
     ]
@@ -353,7 +363,7 @@ fn is_trivial_probe_title(normalized_title: &str) -> bool {
     TRIVIAL_PROBE_TITLES.contains(&trimmed)
 }
 
-fn is_temporary_cwd(cwd: Option<&Path>, temporary_roots: &[PathBuf]) -> bool {
+pub(crate) fn is_temporary_cwd(cwd: Option<&Path>, temporary_roots: &[PathBuf]) -> bool {
     let Some(cwd) = cwd else {
         return false;
     };
@@ -429,6 +439,23 @@ mod tests {
             explicit_test: false,
             keep: false,
         }
+    }
+
+    #[test]
+    fn macos_temporary_folders_count_as_temporary() {
+        for cwd in [
+            "/var/folders/ab/xyz/T/run-1",
+            "/private/var/folders/ab/xyz/T/run-1",
+        ] {
+            assert!(is_temporary_cwd(
+                Some(Path::new(cwd)),
+                &default_temporary_roots()
+            ));
+        }
+        assert!(!is_temporary_cwd(
+            Some(Path::new("/var/folders-backup/project")),
+            &default_temporary_roots()
+        ));
     }
 
     #[test]

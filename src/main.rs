@@ -18,6 +18,7 @@ mod project_roots;
 mod report;
 mod scm;
 mod session_cache;
+mod session_cleanup;
 mod session_diagnostics;
 mod session_ignore;
 mod session_maintenance;
@@ -660,6 +661,29 @@ enum SessionAction {
         /// Also search projects hidden by `ccs session ignore`
         #[arg(long)]
         include_ignored: bool,
+    },
+
+    /// Find throwaway sessions (empty, temporary, script runs) and move them to the recycle store
+    Clean {
+        /// Only this project
+        #[arg(long, short = 'p')]
+        project: Option<String>,
+
+        /// Show what would be cleaned and stop
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Clean the groups selected by default without asking
+        #[arg(long, short = 'y')]
+        yes: bool,
+
+        /// Also delete the sessions from the sync repository, so other devices drop them
+        #[arg(long)]
+        remote: bool,
+
+        /// Output JSON; only a preview unless --yes is given
+        #[arg(long)]
+        json: bool,
     },
 
     /// Choose projects that `session search` skips by default
@@ -1380,6 +1404,22 @@ fn main() -> Result<()> {
                         ),
                         json,
                     )?;
+                }
+                Some(SessionAction::Clean {
+                    project: clean_project,
+                    dry_run,
+                    yes,
+                    remote,
+                    json,
+                }) => {
+                    let options = CleanOptions {
+                        project: clean_project.or(project),
+                        dry_run,
+                        yes,
+                        remote,
+                        json,
+                    };
+                    finish_json_aware(handle_session_clean(source.into(), options), json)?;
                 }
                 Some(SessionAction::Ignore { list, add, remove }) => {
                     handle_session_ignore(list, &add, &remove)?;
