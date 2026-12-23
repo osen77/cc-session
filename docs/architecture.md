@@ -23,6 +23,7 @@ claude-code-sync/
 │   ├── session_model.rs     # 多来源 session identity 与摘要模型
 │   ├── session_cache.rs     # 可重建的 session index cache（v6）
 │   ├── session_search.rs    # search 文本索引（增量）、原始字节预过滤、当前项目识别
+│   ├── session_ignore.rs    # search 忽略规则（路径组件前缀 / 项目名）
 │   ├── session_maintenance/ # 测试会话分类、生命周期、状态与回收事务
 │   │   ├── classifier.rs    # 保守纯分类器与硬保护
 │   │   ├── state.rs         # source-qualified registry、锁与 pending journal
@@ -30,7 +31,7 @@ claude-code-sync/
 │   ├── scm/                 # 版本控制抽象层（git.rs / hg.rs / lfs.rs）
 │   ├── merge.rs / conflict.rs / interactive_conflict.rs
 │   ├── nav_select.rs        # 自研交互菜单组件
-│   ├── handlers/            # session/search.rs 为 search 子模块；setup / update / automate / config_sync / platform_filter / session / hooks / wrapper / unlock_delete
+│   ├── handlers/            # session/{search,ignore}.rs 为子模块；setup / update / automate / config_sync / platform_filter / session / hooks / wrapper / unlock_delete
 │   ├── history/ / undo/ / filter.rs / config.rs
 └── docs/
     └── user-guide.md        # 用户指南
@@ -93,6 +94,7 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 第 2 遍：工具输出。条件是 `--deep`，或第 1 遍零命中且识别出当前项目；第 1 遍已命中的会话跳过。先用 `KeywordPrefilter`（aho-corasick、ASCII 大小写不敏感、8MB 分块带重叠）在原始字节上判断 All/Some/None，再按 `Search` 模式解析。JSON 转义字符或有大小写的非 ASCII 字符没法在字节层判断，这类关键词一律当作"存在"，宁可多扫一个文件，不漏判。
 - 排序依次比较：AND 优先于 OR，消息证据优先于只有工具输出的证据，当前会话（`CLAUDE_CODE_SESSION_ID`）排最后，最后按 score（时间、命中量、邻近度，当前项目 +0.15）。
 - 项目范围：`-p` 与交互菜单的项目内搜索走 `ProjectSearchScope`，范围是项目本身，再加上 cwd 落在该项目某个 cwd 子目录下的会话。cwd 按 `/` 和 `\` 拆分做组件前缀比较，home 及其祖先不作为根。因此 `-p` 时先全量扫描再过滤。`list`/计数仍走 `project_name_matches` 精确匹配。
+- 忽略：`[session_search] ignore` 在 `-p` 过滤之后由 `session_ignore::split_ignored` 分出，影响会话、memory 和 fallback；`-p`、交互菜单（已选定项目）与 `--include-ignored` 不忽略。当前项目识别用完整列表；GC 的存活集合必须包含被忽略的会话，否则它们的索引会被当成孤儿删掉。
 - 输出：`-n` 按会话数截断，每个会话最多 3 条；零命中时给 `fallback`（当前项目最近会话）和 `hint`。只有在全来源、无 `-p`、非 `--active-only`、扫描没降级时才 GC 孤儿索引。
 
 ## 单元测试与调试清单

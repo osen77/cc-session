@@ -533,6 +533,11 @@ ccs session search "验证脚本 打包脚本" --phrase
 # 连工具输出（命令输出、读文件结果、报错）一起搜；全量读原始 JSONL，较慢
 ccs session search "checksum mismatch" --deep
 
+# 选择搜索时默认跳过的项目（多选菜单）
+ccs session ignore
+ccs session ignore --add eval-demo ~/work/evals    # 脚本用法；--remove 移除，--list 查看
+ccs session search "关键词" --include-ignored       # 这一次连被忽略的一起搜
+
 # 以 - 开头的词用 -- 隔开
 ccs session search -- --max-columns
 
@@ -576,6 +581,8 @@ ccs session keep <session-id>
 只靠工具输出命中的会话排在有消息命中的会话之后，文本输出标 `[T]`，JSON 中 `match_in` 为 `tool_output`。`show --around` 用同一套内容：关键词只在工具输出里时，锚定到产生该输出的那一轮，并附一行 `[Tool output] …`。
 
 **项目范围。** `search -p X` 和交互菜单里的项目内搜索，除了项目 X 本身，也会搜在 X 的子目录里开的会话。ccs 按会话所在的最深目录给项目命名，所以在 `ux-workspace/projects/ppt-optimization` 里开的会话归在 `ppt-optimization` 下。在 `ux-workspace` 里搜它也能搜到，交互结果会在括号里标出 `ppt-optimization`。home 目录和它的上级目录不参与扩展。会话列表、`list -p` 和项目计数仍按项目名精确划分。
+
+**忽略项目。** `ccs session ignore` 选出的项目不参与默认搜索，包括它们的 memory 文件和零命中兜底。规则存在本机 `config.toml` 的 `[session_search] ignore`，不跨设备同步，写法有两种：绝对路径（可用 `~` 开头）匹配该目录及其下所有会话，按完整目录名比较，所以 `/work/evals` 不会命中 `/work/evals-2`；其他写法按项目名精确匹配，不区分大小写。菜单里，同一父目录下有 3 个以上项目时会多出“整个目录”一项。用 `-p` 指明项目，或在交互菜单里进入某个项目搜索时，忽略规则不生效。JSON 的 `ignored_sessions` 是本次跳过的会话数。`list`、`projects`、`overview` 不受影响。
 
 **结果数量。** `-n` 限制的是会话数（memory 文件同理），默认 10；每个会话最多展示 3 条命中，JSON 中 `match_count` 给出该会话的完整命中数（上限 20），`total_sessions` 给出命中会话总数。标题在 JSON 中截到 120 字。
 
@@ -720,6 +727,7 @@ ccs unlock-delete --off           # 提前关闭
 | `ccs session rename <id> <title>` | 重命名会话 |
 | `ccs session delete <id>` | 删除会话 |
 | `ccs session restore <id>` | 恢复本地回收或同步仓库中的会话 |
+| `ccs session ignore` | 选择搜索时默认跳过的项目 |
 | `ccs session maintain` | 开启、关闭、查看、预演或执行测试会话维护 |
 | `ccs session explain <id>` | 查看 lifecycle、score、reason codes 与下一次转换 |
 | `ccs session keep <id>` | 恢复并保护会话，避免自动维护 |

@@ -249,3 +249,114 @@ fn deep_pass_scans_sessions_that_only_partially_match_in_messages() {
     assert_eq!(v["session_results"][0]["match_mode"], "or");
     assert_eq!(v["fallback"]["reason"], "no_full_match");
 }
+
+fn ignore(f: &Fixture, args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_ccs"))
+        .args(["session", "ignore"])
+        .args(args)
+        .env("HOME", f.home.path())
+        .env("USERPROFILE", f.home.path())
+        .env("CLAUDE_CODE_SYNC_CONFIG_DIR", f.config.path())
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("run ccs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn index_entries(f: &Fixture) -> usize {
+    fs::read_dir(f.config.path().join("search-index"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".meta.json"))
+        .count()
+}
+
+#[test]
+fn every_ignore_rule_form_hides_a_project_from_search() {
+    let f = fixture();
+    // `~` rules are resolved against the isolated home.
+    let home_cwd = f.home.path().join("evals/run-1");
+    write_session(
+        f.home.path(),
+        "-home-run-1",
+        "cccc1111-home",
+        &[line(
+            "cccc1111-home",
+            &home_cwd.to_string_lossy(),
+            "2026-08-04T00:00:00Z",
+            "user",
+            r#""common topic under home""#,
+        )],
+    );
+    assert_eq!(
+        search(&f, f.cwd.path(), &["common"])["total_sessions"],
+        13,
+        "nothing is ignored by default"
+    );
+
+    for (rule, visible, ignored) in [("BETA", 1, 12), ("/tmp/beta/", 1, 12), ("~/evals", 12, 1)] {
+        ignore(&f, &["--add", rule]);
+        let v = search(&f, f.cwd.path(), &["common"]);
+        assert_eq!(v["total_sessions"], visible, "rule {rule}");
+        assert_eq!(v["ignored_sessions"], ignored, "rule {rule}");
+        ignore(&f, &["--remove", rule]);
+    }
+    assert_eq!(search(&f, f.cwd.path(), &["common"])["ignored_sessions"], 0);
+}
+
+#[test]
+fn ignored_sessions_can_be_reached_explicitly_and_keep_their_index() {
+    let f = fixture();
+    search(&f, f.cwd.path(), &["common"]);
+    let indexed = index_entries(&f);
+    ignore(&f, &["--add", "beta"]);
+
+    let v = search(&f, f.cwd.path(), &["common"]);
+    assert!(ids(&v).is_empty());
+    let hint = v["hint"].as_str().unwrap();
+    assert!(hint.contains("12") && hint.contains("--include-ignored"));
+    let recent = v["fallback"]["recent_sessions"].as_array().unwrap();
+    assert!(recent.iter().all(|s| s["project"] != "beta"));
+    assert_eq!(index_entries(&f), indexed, "ignored is not orphaned");
+
+    let v = search(&f, f.cwd.path(), &["common", "-p", "beta"]);
+    assert_eq!(v["total_sessions"], 12);
+    assert_eq!(v["ignored_sessions"], 0);
+    let v = search(&f, f.cwd.path(), &["common", "--include-ignored"]);
+    assert_eq!(v["total_sessions"], 12);
+}
+
+#[test]
+fn ignored_projects_drop_their_memory_files() {
+    let f = fixture();
+    let memory = f.home.path().join(".claude/projects/-beta/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("note.md"), "walrus reminder\n").unwrap();
+    let hits = |v: &Value| v["memory_results"].as_array().unwrap().len();
+    assert_eq!(hits(&search(&f, f.cwd.path(), &["walrus"])), 1);
+    ignore(&f, &["--add", "beta"]);
+    assert_eq!(hits(&search(&f, f.cwd.path(), &["walrus"])), 0);
+    assert_eq!(
+        hits(&search(&f, f.cwd.path(), &["walrus", "-p", "beta"])),
+        1
+    );
+}
+
+#[test]
+fn ignore_without_a_terminal_only_lists() {
+    let f = fixture();
+    let config = f.config.path().join("config.toml");
+    ignore(&f, &["--add", "beta", "no-longer-here"]);
+    let before = fs::read(&config).unwrap();
+    for args in [&[][..], &["--list"][..]] {
+        let listed = ignore(&f, args);
+        assert!(listed.contains("beta") && listed.contains("12 个会话"));
+        assert!(listed.contains("no-longer-here"));
+    }
+    assert_eq!(fs::read(&config).unwrap(), before);
+}

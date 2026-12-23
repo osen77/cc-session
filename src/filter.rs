@@ -187,6 +187,21 @@ impl Default for SessionMaintenanceSettings {
     }
 }
 
+/// Local-only preferences for `ccs session search`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionSearchSettings {
+    /// Projects skipped by default: an absolute path (or `~`) covers every session run
+    /// below it, anything else is a case-insensitive project name.
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+impl SessionSearchSettings {
+    fn is_empty(&self) -> bool {
+        self.ignore.is_empty()
+    }
+}
+
 /// Sanitize device name: replace non-ASCII and special characters with `-`
 fn sanitize_device_name(name: &str) -> String {
     let sanitized: String = name
@@ -338,6 +353,10 @@ pub struct FilterConfig {
     /// Automatic session maintenance safety settings.
     #[serde(default)]
     pub session_maintenance: SessionMaintenanceSettings,
+
+    /// Search preferences of this machine; never part of device configuration sync.
+    #[serde(default, skip_serializing_if = "SessionSearchSettings::is_empty")]
+    pub session_search: SessionSearchSettings,
 }
 
 fn default_lfs_patterns() -> Vec<String> {
@@ -379,6 +398,7 @@ impl Default for FilterConfig {
             hooks: HooksSettings::default(),
             auto_memory: AutoMemorySettings::default(),
             session_maintenance: SessionMaintenanceSettings::default(),
+            session_search: SessionSearchSettings::default(),
         }
     }
 }

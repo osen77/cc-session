@@ -67,7 +67,9 @@ use crate::sync::discovery::{
 use crate::sync::tombstone::{DeleteReason, DeletionRecord, TombstoneRegistry};
 use crate::sync::SyncState;
 
+mod ignore;
 mod search;
+pub use ignore::handle_session_ignore;
 pub use search::handle_session_search;
 use search::*;
 
@@ -3400,6 +3402,8 @@ pub fn handle_session_interactive(
                         if !keyword.is_empty() {
                             // Search also covers sessions run in subdirectories of
                             // this project, which ccs files under the deeper folder.
+                            // Choosing the project here is as explicit as `search -p`,
+                            // so the ignore list does not apply either.
                             let scope = crate::session_search::ProjectSearchScope::new(
                                 &all_sessions,
                                 &project.name,

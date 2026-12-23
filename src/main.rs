@@ -19,6 +19,7 @@ mod report;
 mod scm;
 mod session_cache;
 mod session_diagnostics;
+mod session_ignore;
 mod session_maintenance;
 mod session_model;
 mod session_search;
@@ -655,6 +656,25 @@ enum SessionAction {
         /// nothing else matched.
         #[arg(long)]
         deep: bool,
+
+        /// Also search projects hidden by `ccs session ignore`
+        #[arg(long)]
+        include_ignored: bool,
+    },
+
+    /// Choose projects that `session search` skips by default
+    Ignore {
+        /// Print the saved rules (default when not in a terminal)
+        #[arg(long, conflicts_with_all = ["add", "remove"])]
+        list: bool,
+
+        /// Add rules: a project name, or an absolute path covering everything below it
+        #[arg(long, num_args = 1.., value_name = "RULE")]
+        add: Vec<String>,
+
+        /// Remove rules
+        #[arg(long, num_args = 1.., value_name = "RULE")]
+        remove: Vec<String>,
     },
 
     /// Show session details (supports drill-down with --tail/--head/--around)
@@ -1339,6 +1359,7 @@ fn main() -> Result<()> {
                     active_only,
                     phrase,
                     deep,
+                    include_ignored,
                 }) => {
                     let filter = search_project.as_deref().or(project.as_deref());
                     let keywords: Vec<&str> = keyword.iter().map(|s| s.as_str()).collect();
@@ -1355,9 +1376,13 @@ fn main() -> Result<()> {
                             source.into(),
                             phrase,
                             deep,
+                            include_ignored,
                         ),
                         json,
                     )?;
+                }
+                Some(SessionAction::Ignore { list, add, remove }) => {
+                    handle_session_ignore(list, &add, &remove)?;
                 }
                 Some(SessionAction::Show {
                     session_id,
@@ -1549,6 +1574,7 @@ mod tests {
                 active_only: _,
                 phrase: _,
                 deep: _,
+                include_ignored: _,
             } => {}
             SessionAction::Show {
                 session_id: _,
