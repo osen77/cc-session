@@ -1,0 +1,4 @@
+# Tests and `cargo run` must never touch the real ccs configuration. Tests still set
+# their own directory; this only catches the ones that forget to.
+[env]
+CLAUDE_CODE_SYNC_CONFIG_DIR = { value = "target/isolated-config", relative = true }

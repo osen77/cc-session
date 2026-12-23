@@ -1142,9 +1142,12 @@ fn test_snapshot_with_multiple_files() {
 }
 
 #[test]
+#[serial]
 fn test_concurrent_push_pull_operations() {
     // Test that operation history correctly tracks concurrent operations
     let test_dir = TempDir::new().unwrap();
+    // `add_operation` always saves to the config directory, whatever path was loaded.
+    let _config = ConfigEnvGuard::set(test_dir.path());
     let history_path = test_dir.path().join("history.json");
 
     let mut history = OperationHistory::from_path(Some(history_path.clone())).unwrap();
