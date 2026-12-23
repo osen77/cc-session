@@ -763,6 +763,7 @@ pub fn handle_session_search(
     source: SessionSourceFilter,
     phrase: bool,
     deep: bool,
+    include_ignored: bool,
 ) -> Result<()> {
     // Split on whitespace so a quoted "A B" behaves like two AND-matched keywords.
     let normalized = normalize_keywords(keywords, phrase);
@@ -814,6 +815,14 @@ pub fn handle_session_search(
         );
         all_sessions.retain(|session| scope.contains(session));
     }
+    // Projects hidden by `ccs session ignore`. They leave the results, memory files and
+    // fallback, but stay known: project detection and index cleanup still need them.
+    let home = dirs::home_dir();
+    let ignore = FilterConfig::load()
+        .map_err(|e| log::warn!("ignore list unavailable, searching everything: {e:#}"))
+        .map(|config| config.session_search.ignore)
+        .unwrap_or_default();
+    let ignore_rules = crate::session_ignore::IgnoreRules::new(&ignore, home.as_deref());
     let search_started = Instant::now();
 
     // Caller context: the agent's own running session and the project it works in.
@@ -832,6 +841,16 @@ pub fn handle_session_search(
             std::env::current_dir().ok().as_deref(),
         ),
     };
+
+    let crate::session_ignore::ScopedSessions {
+        searchable: all_sessions,
+        ignored: ignored_sessions,
+    } = crate::session_ignore::split_ignored(
+        all_sessions,
+        &ignore_rules,
+        project_filter.is_some(),
+        include_ignored,
+    );
 
     let memory_roots = memory_search_roots_from_sessions(&all_sessions);
 
@@ -900,8 +919,10 @@ pub fn handle_session_search(
         if let Ok(index) = ConfigManager::config_dir()
             .and_then(|dir| crate::session_search::SearchTextIndex::open(&dir))
         {
+            // Ignored sessions still exist, so their index entries are not orphans.
             let live: Vec<&Path> = all_sessions
                 .iter()
+                .chain(&ignored_sessions)
                 .filter(|s| s.source != "agy")
                 .map(|s| s.file_path.as_path())
                 .collect();
@@ -928,9 +949,19 @@ pub fn handle_session_search(
     } else {
         Vec::new()
     };
-    let hint = (!full_match)
+    let mut hint = (!full_match)
         .then(|| search_zero_hint(keywords, phrase))
         .flatten();
+    if session_results.is_empty() && !ignored_sessions.is_empty() {
+        let ignored_hint = format!(
+            "有 {} 个会话所在的项目被忽略，没有参与搜索；加 --include-ignored 可一起搜",
+            ignored_sessions.len()
+        );
+        hint = Some(match hint {
+            Some(hint) => format!("{hint}；{ignored_hint}"),
+            None => ignored_hint,
+        });
+    }
     diagnostics.search_load_ms = elapsed_millis(search_started);
 
     let shown_sessions = &session_results[..total_sessions.min(limit)];
@@ -978,6 +1009,7 @@ pub fn handle_session_search(
             "query": query_display,
             "total_matches": total_matches,
             "total_sessions": total_sessions,
+            "ignored_sessions": ignored_sessions.len(),
             "current_project": current_project,
             "tool_output_searched": match tool_output_scope {
                 ToolOutputScope::None => "none",

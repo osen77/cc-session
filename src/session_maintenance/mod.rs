@@ -3,6 +3,7 @@
 pub(crate) mod classifier;
 #[allow(dead_code)]
 pub(crate) mod recycle;
+pub(crate) mod sidecar;
 #[allow(dead_code)]
 pub(crate) mod state;
 
@@ -23,6 +24,7 @@ use crate::session_model::{SessionIdentity, SessionSource, SessionSourceFilter, 
 use self::classifier::{classify, ClassifierPolicy, MaintenanceCandidate};
 use self::recycle::{
     purge_session, reconcile_pending, recycle_relative_path, recycle_session, MaintenanceRoots,
+    MutationAccess,
 };
 use self::state::{
     identity_key, reconcile_fingerprint, LifecycleState, MaintenanceEntry, StateStore,
@@ -193,7 +195,13 @@ pub(crate) fn suppression_for_remote(
     ) {
         return SuppressionDecision::NotSuppressed;
     }
-    if entry.fingerprint == fingerprint {
+    let known_copy = state.cleaned_record(entry).is_some_and(|record| {
+        record
+            .suppressed_remote
+            .iter()
+            .any(|digest| digest == fingerprint)
+    });
+    if entry.fingerprint == fingerprint || known_copy {
         SuppressionDecision::SkipSameRevision
     } else {
         SuppressionDecision::RestoreNewRevision
@@ -297,13 +305,7 @@ fn maintenance_policy(settings: &SessionMaintenanceSettings) -> Option<Classifie
         // policy defaults, so callers and tests can control this boundary explicitly.
         ClassifierPolicy::with_temporary_roots(
             settings.hide_after_hours,
-            vec![
-                std::env::temp_dir(),
-                PathBuf::from("/tmp"),
-                PathBuf::from("/private/tmp"),
-                PathBuf::from(r"C:\Temp"),
-                PathBuf::from(r"C:\Windows\Temp"),
-            ],
+            classifier::temporary_roots(),
         )
     })
 }
@@ -422,7 +424,12 @@ pub(crate) fn run_maintenance(
                 && !(pending.identity.source == SessionSource::Claude
                     && mapped_relative(&pending.source_relative_path))
             {
-                if let Err(error) = reconcile_pending(&store, input.roots, input.clock.now()) {
+                if let Err(error) = reconcile_pending(
+                    &store,
+                    input.roots,
+                    input.clock.now(),
+                    MutationAccess::Automatic,
+                ) {
                     report.warnings += 1;
                     state = store
                         .load()
@@ -654,6 +661,46 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use tempfile::TempDir;
+
+    #[test]
+    fn known_repository_copies_of_a_cleaned_session_stay_suppressed() {
+        let fixture = MaintenanceFixture::hidden_for_days(SessionSource::Claude, 1);
+        let mut state = state::StateStore::from_config_dir(&fixture.config_dir)
+            .load()
+            .unwrap();
+        let (key, entry) = state.entries.iter_mut().next().unwrap();
+        entry.lifecycle = LifecycleState::Recycled;
+        let (key, identity, fingerprint) = (
+            key.clone(),
+            entry.identity.clone(),
+            entry.fingerprint.clone(),
+        );
+        state.cleaned.insert(
+            key.clone(),
+            state::CleanedRecord {
+                fingerprint: fingerprint.clone(),
+                suppressed_remote: vec!["normalized".to_string()],
+            },
+        );
+        let decide = |state: &state::MaintenanceState, digest: &str| {
+            suppression_for_remote(state, &identity, digest)
+        };
+        assert_eq!(
+            decide(&state, "normalized"),
+            SuppressionDecision::SkipSameRevision
+        );
+        assert_eq!(
+            decide(&state, "continued elsewhere"),
+            SuppressionDecision::RestoreNewRevision
+        );
+        state.cleaned.get_mut(&key).unwrap().fingerprint = "older revision".to_string();
+        assert_eq!(
+            decide(&state, "normalized"),
+            SuppressionDecision::RestoreNewRevision
+        );
+        state.clear_suppression_if_matches(&identity, &fingerprint, LifecycleState::Recycled);
+        assert!(state.cleaned.is_empty());
+    }
 
     struct MaintenanceFixture {
         _temp: TempDir,
@@ -1001,6 +1048,7 @@ mod tests {
                     staging_relative_path: PathBuf::from(".staging/cx-task6"),
                     recycle_relative_path: recycle::recycle_relative_path(entry),
                     expected_fingerprint: fingerprint,
+                    sidecar: false,
                 });
                 Ok(())
             })

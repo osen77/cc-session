@@ -48,7 +48,9 @@ use crate::session_diagnostics::{
     ScanWarningCategory, ScanWarningErrorKind,
 };
 use crate::session_maintenance::classifier::CLASSIFIER_VERSION;
-use crate::session_maintenance::recycle::{restore_session, MaintenanceRoots};
+use crate::session_maintenance::recycle::{
+    reconcile_pending, restore_session, MaintenanceRoots, MutationAccess,
+};
 use crate::session_maintenance::state::{
     identity_key, LifecycleState, MaintenanceEntry, StateStore,
 };
@@ -68,7 +70,11 @@ use crate::sync::discovery::{
 use crate::sync::tombstone::{DeleteReason, DeletionRecord, TombstoneRegistry};
 use crate::sync::SyncState;
 
+mod clean;
+mod ignore;
 mod search;
+pub use clean::{handle_session_clean, CleanOptions};
+pub use ignore::handle_session_ignore;
 pub use search::handle_session_search;
 use search::*;
 
@@ -3480,6 +3486,8 @@ pub fn handle_session_interactive(
                         if !keyword.is_empty() {
                             // Search also covers sessions run in subdirectories of
                             // this project, which ccs files under the deeper folder.
+                            // Choosing the project here is as explicit as `search -p`,
+                            // so the ignore list does not apply either.
                             let scope = crate::session_search::ProjectSearchScope::new(
                                 &all_sessions,
                                 &project.name,
@@ -5052,7 +5060,9 @@ fn update_keep_marker(session_id: &str, keep: bool, source: SessionSourceFilter)
             .is_some_and(|entry| entry.lifecycle == LifecycleState::Recycled)
     {
         let entry = resolved.entry.as_ref().expect("recycled entry must exist");
-        restore_session(&store, &maintenance_roots, entry, chrono::Utc::now())
+        store.reject_mapped_mutation(entry.identity.source, &entry.original_relative_path)?;
+        clean::clear_tombstone(&entry.identity.session_id)?;
+        restore_session(&store, &maintenance_roots, entry, MutationAccess::Automatic)
             .context("restore recycled session before keeping it")?;
     }
 
@@ -5430,6 +5440,7 @@ fn validate_hidden_restore_candidate(
 fn claude_recycled_copy_is_available(
     entry: &MaintenanceEntry,
     roots: &MaintenanceRoots,
+    allow_empty: bool,
 ) -> Result<bool> {
     match fs::symlink_metadata(&roots.recycle) {
         Ok(_) => validate_directory_root(&roots.recycle)?,
@@ -5463,6 +5474,9 @@ fn claude_recycled_copy_is_available(
     let actual = fingerprint_file(&final_path)?.digest;
     if actual != entry.fingerprint {
         anyhow::bail!("Claude recycled copy fingerprint mismatch")
+    }
+    if allow_empty {
+        return Ok(true);
     }
 
     let session = ConversationSession::from_file(&final_path)
@@ -5569,7 +5583,18 @@ pub fn handle_session_restore_with_source(
         let config_dir = ConfigManager::config_dir()?;
         let maintenance_roots = maintenance_roots_for_handler(&config_dir, &roots);
         let store = StateStore::from_config_dir(&config_dir);
-        let maintenance_state = store.load().context("load session maintenance state")?;
+        let mut maintenance_state = store.load().context("load session maintenance state")?;
+        if maintenance_state.pending.is_some() {
+            // Where automatic maintenance may not touch files, nothing else settles this.
+            reconcile_pending(
+                &store,
+                &maintenance_roots,
+                chrono::Utc::now(),
+                MutationAccess::UserRequested,
+            )
+            .context("上次中断的回收操作未能完成")?;
+            maintenance_state = store.load().context("load session maintenance state")?;
+        }
         let scan = scan_all_session_summaries_with_report_mode(
             None,
             source,
@@ -5634,8 +5659,17 @@ pub fn handle_session_restore_with_source(
                             return Ok(());
                         }
                         LifecycleState::Recycled => {
+                            // A cleaned session may be empty on purpose; its fingerprint is
+                            // still verified by the restore itself.
+                            let cleaned = maintenance_state.cleaned_record(&entry).is_some();
                             let available = if identity.source == SessionSource::Claude {
-                                claude_recycled_copy_is_available(&entry, &maintenance_roots)?
+                                claude_recycled_copy_is_available(
+                                    &entry,
+                                    &maintenance_roots,
+                                    cleaned,
+                                )?
+                            } else if cleaned {
+                                true
                             } else {
                                 let available = load_recycled_summaries(
                                     &maintenance_roots,
@@ -5657,11 +5691,12 @@ pub fn handle_session_restore_with_source(
                                 true
                             };
                             if available {
+                                clean::clear_tombstone(&identity.session_id)?;
                                 restore_session(
                                     &store,
                                     &maintenance_roots,
                                     &entry,
-                                    chrono::Utc::now(),
+                                    MutationAccess::UserRequested,
                                 )?;
                                 store.update(|state| {
                                     let key = identity_key(&entry.identity);

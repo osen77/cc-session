@@ -233,7 +233,7 @@ impl ProjectSearchScope {
 
 /// Path components split on both separators, so synced Windows cwds compare correctly
 /// on Unix hosts (and vice versa).
-fn path_components(path: &str) -> Vec<String> {
+pub(crate) fn path_components(path: &str) -> Vec<String> {
     path.split(['/', '\\'])
         .filter(|part| !part.is_empty())
         .map(str::to_string)

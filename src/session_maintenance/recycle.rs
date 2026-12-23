@@ -1,8 +1,9 @@
+use super::sidecar;
 #[cfg(debug_assertions)]
 use super::state::wait_for_maintenance_test_gate;
 use super::state::{
-    identity_key, LifecycleState, MaintenanceEntry, PendingOperation, PendingOperationKind,
-    StateStore,
+    identity_key, CleanedRecord, LifecycleState, MaintenanceEntry, PendingOperation,
+    PendingOperationKind, StateStore,
 };
 use crate::atomic_file::sync_parent_directory;
 use crate::path_security::{
@@ -39,6 +40,57 @@ impl MaintenanceRoots {
     }
 }
 
+/// Who asked for a session file to be moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MutationAccess {
+    /// Background maintenance. Externally stored Claude projects stay off limits:
+    /// letting it in would purge a long backlog of recycled sessions unasked.
+    Automatic,
+    /// An explicit `clean` or `restore`; external projects go through the volume and
+    /// link checks of [`crate::project_roots`].
+    UserRequested,
+}
+
+/// A verified directory and the session path below it.
+struct SourceLocation {
+    root: PathBuf,
+    relative: PathBuf,
+}
+
+impl SourceLocation {
+    fn path(&self) -> Result<PathBuf> {
+        safe_join_within_root(&self.root, &self.relative)
+    }
+
+    fn sidecar(&self) -> Result<Option<PathBuf>> {
+        sidecar::existing_directory(&self.root, &sidecar::sidecar_relative_path(&self.relative))
+    }
+}
+
+/// Map the logical path recorded in the state to the place the file really lives.
+fn locate_source(
+    store: &StateStore,
+    roots: &MaintenanceRoots,
+    source: SessionSource,
+    relative: &Path,
+    access: MutationAccess,
+) -> Result<SourceLocation> {
+    if access == MutationAccess::Automatic {
+        store.reject_mapped_mutation(source, relative)?;
+    } else if source == SessionSource::Claude {
+        let mappings = store.filter_config()?.root_mappings()?;
+        if !mappings.is_empty() {
+            let (root, relative) =
+                crate::project_roots::file_boundary(&roots.claude, &mappings, relative)?;
+            return Ok(SourceLocation { root, relative });
+        }
+    }
+    Ok(SourceLocation {
+        root: roots.source_root(source).to_path_buf(),
+        relative: relative.to_path_buf(),
+    })
+}
+
 /// Return the deterministic path used for a recycled session.
 pub(crate) fn recycle_relative_path(entry: &MaintenanceEntry) -> PathBuf {
     let session_component = session_component(&entry.identity.session_id);
@@ -65,7 +117,13 @@ pub(crate) fn recycle_session(
     if requested.identity.source == SessionSource::Agy {
         anyhow::bail!("agy sessions are read-only and cannot be recycled");
     }
-    store.reject_mapped_mutation(requested.identity.source, &requested.original_relative_path)?;
+    let location = locate_source(
+        store,
+        roots,
+        requested.identity.source,
+        &requested.original_relative_path,
+        MutationAccess::Automatic,
+    )?;
     store.transaction(|locked| {
         if locked.state.pending.is_some() {
             anyhow::bail!("cannot recycle while another maintenance operation is pending")
@@ -91,9 +149,9 @@ pub(crate) fn recycle_session(
                 remove_verified(&roots.recycle, &staging_path, &entry.fingerprint)?;
             }
 
-            let source_root = roots.source_root(entry.identity.source);
+            let source_root = location.root.as_path();
             validate_directory_root(source_root)?;
-            let source = safe_join_within_root(source_root, &entry.original_relative_path)?;
+            let source = location.path()?;
             if inspect_file(source_root, &source, &entry.fingerprint)?.is_some() {
                 remove_verified(source_root, &source, &entry.fingerprint)?;
             }
@@ -103,87 +161,263 @@ pub(crate) fn recycle_session(
             anyhow::bail!("session {key} is not hidden")
         }
 
-        let source_root = roots.source_root(entry.identity.source);
-        validate_directory_root(source_root)?;
-        ensure_recycle_root(&roots.recycle)?;
-        let source = safe_join_within_root(source_root, &entry.original_relative_path)?;
-        validate_regular_candidate(source_root, &source)?;
-        verify_fingerprint(&source, &entry.fingerprint)?;
-
-        let final_relative = recycle_relative_path(&entry);
-        let staging_relative = staging_relative_path(&final_relative);
-        let final_path = prepare_regular_file_destination(&roots.recycle, &final_relative)?;
-        let staging_path = prepare_regular_file_destination(&roots.recycle, &staging_relative)?;
-        if path_is_regular(&final_path)? {
-            verify_fingerprint(&final_path, &entry.fingerprint)?;
-        }
-        if path_is_regular(&staging_path)? {
-            verify_fingerprint(&staging_path, &entry.fingerprint)?;
-        }
-
-        let pending = PendingOperation {
-            identity: entry.identity.clone(),
-            operation: PendingOperationKind::Recycle,
-            source_relative_path: entry.original_relative_path.clone(),
-            staging_relative_path: staging_relative,
-            recycle_relative_path: final_relative,
-            expected_fingerprint: entry.fingerprint.clone(),
-        };
-        locked.state.pending = Some(pending);
-        // This is the durability boundary: no operation below may touch source
-        // until the journal says how to recover it.
-        locked.persist()?;
-        #[cfg(debug_assertions)]
-        wait_for_maintenance_test_gate(
-            "CCS_TEST_MAINTENANCE_AFTER_PENDING_READY",
-            "CCS_TEST_MAINTENANCE_AFTER_PENDING_RELEASE",
-            "maintenance pending journal",
-        )?;
-
-        if path_is_regular(&final_path)? {
-            verify_regular_fingerprint_within_root(
-                &roots.recycle,
-                &final_path,
-                &entry.fingerprint,
-            )?;
-            if path_is_regular(&staging_path)? {
-                remove_verified(&roots.recycle, &staging_path, &entry.fingerprint)?;
-            }
-            remove_verified(source_root, &source, &entry.fingerprint)?;
-        } else {
-            move_source_to_recycle(
-                source_root,
-                &source,
-                &roots.recycle,
-                &staging_path,
-                &final_path,
-                &entry.fingerprint,
-            )?;
-        }
-
-        let current = locked
-            .state
-            .entries
-            .get_mut(&key)
-            .context("maintenance entry disappeared during recycle")?;
-        current.lifecycle = LifecycleState::Recycled;
-        current.recycled_at = Some(now);
-        locked.state.pending = None;
-        locked.persist()
+        move_hidden_session(locked, roots, &location, &entry, false, now)
     })
 }
 
+/// Journal and carry out the move of a hidden entry into the recycle store.
+fn move_hidden_session(
+    locked: &mut super::state::LockedState<'_>,
+    roots: &MaintenanceRoots,
+    location: &SourceLocation,
+    entry: &MaintenanceEntry,
+    with_sidecar: bool,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let key = identity_key(&entry.identity);
+    let source_root = location.root.as_path();
+    validate_directory_root(source_root)?;
+    ensure_recycle_root(&roots.recycle)?;
+    let source = location.path()?;
+    validate_regular_candidate(source_root, &source)?;
+    verify_fingerprint(&source, &entry.fingerprint)?;
+
+    let final_relative = recycle_relative_path(entry);
+    let entry_final_relative = final_relative.clone();
+    let staging_relative = staging_relative_path(&final_relative);
+    let final_path = prepare_regular_file_destination(&roots.recycle, &final_relative)?;
+    let staging_path = prepare_regular_file_destination(&roots.recycle, &staging_relative)?;
+    if path_is_regular(&final_path)? {
+        verify_fingerprint(&final_path, &entry.fingerprint)?;
+    }
+    if path_is_regular(&staging_path)? {
+        verify_fingerprint(&staging_path, &entry.fingerprint)?;
+    }
+
+    let pending = PendingOperation {
+        identity: entry.identity.clone(),
+        operation: PendingOperationKind::Recycle,
+        source_relative_path: entry.original_relative_path.clone(),
+        staging_relative_path: staging_relative,
+        recycle_relative_path: final_relative,
+        expected_fingerprint: entry.fingerprint.clone(),
+        sidecar: with_sidecar,
+    };
+    locked.state.pending = Some(pending);
+    // This is the durability boundary: no operation below may touch source
+    // until the journal says how to recover it.
+    locked.persist()?;
+    #[cfg(debug_assertions)]
+    wait_for_maintenance_test_gate(
+        "CCS_TEST_MAINTENANCE_AFTER_PENDING_READY",
+        "CCS_TEST_MAINTENANCE_AFTER_PENDING_RELEASE",
+        "maintenance pending journal",
+    )?;
+
+    if with_sidecar {
+        // The companion goes first: while the JSONL file is still in place the whole
+        // operation can be undone.
+        if let Some(directory) = location.sidecar()? {
+            sidecar::transfer(&directory, &recycled_sidecar(roots, &entry_final_relative)?)?;
+        }
+    }
+
+    if path_is_regular(&final_path)? {
+        verify_regular_fingerprint_within_root(&roots.recycle, &final_path, &entry.fingerprint)?;
+        if path_is_regular(&staging_path)? {
+            remove_verified(&roots.recycle, &staging_path, &entry.fingerprint)?;
+        }
+        remove_verified(source_root, &source, &entry.fingerprint)?;
+    } else {
+        move_source_to_recycle(
+            source_root,
+            &source,
+            &roots.recycle,
+            &staging_path,
+            &final_path,
+            &entry.fingerprint,
+        )?;
+    }
+
+    if with_sidecar {
+        drop_source_sidecar(roots, location, &entry_final_relative)?;
+    }
+
+    let current = locked
+        .state
+        .entries
+        .get_mut(&key)
+        .context("maintenance entry disappeared during recycle")?;
+    current.lifecycle = LifecycleState::Recycled;
+    current.recycled_at = Some(now);
+    locked.state.pending = None;
+    locked.persist()
+}
+
+/// Recycle one session together with its companion directory because the user asked to.
+///
+/// `requested` carries the scanned facts. Protection is checked again under the lock,
+/// and a failure before the JSONL file moved puts everything back.
+pub(crate) fn clean_session(
+    store: &StateStore,
+    roots: &MaintenanceRoots,
+    requested: &MaintenanceEntry,
+    suppressed_remote: Vec<String>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let source = requested.identity.source;
+    if source == SessionSource::Agy {
+        anyhow::bail!("agy sessions are read-only and cannot be recycled");
+    }
+    let location = locate_source(
+        store,
+        roots,
+        source,
+        &requested.original_relative_path,
+        MutationAccess::UserRequested,
+    )?;
+    store.transaction(|locked| {
+        if locked.state.pending.is_some() {
+            anyhow::bail!("cannot recycle while another maintenance operation is pending")
+        }
+        let key = identity_key(&requested.identity);
+        let previous = locked.state.entries.get(&key).cloned();
+        if previous.as_ref().is_some_and(|entry| entry.keep) {
+            anyhow::bail!("session {key} is marked keep")
+        }
+        if previous
+            .as_ref()
+            .is_some_and(|entry| entry.lifecycle == LifecycleState::Recycled)
+        {
+            anyhow::bail!("session {key} already has a recycled copy")
+        }
+
+        validate_directory_root(&location.root)?;
+        ensure_recycle_root(&roots.recycle)?;
+        let source_path = location.path()?;
+        validate_regular_candidate(&location.root, &source_path)?;
+        let directory = if source == SessionSource::Claude {
+            location.sidecar()?
+        } else {
+            None
+        };
+        if sidecar::crosses_volumes(&source_path, &roots.recycle)? {
+            let mut needed = fs::metadata(&source_path)?.len();
+            if let Some(directory) = &directory {
+                needed = needed.saturating_add(sidecar::tree_stats(directory)?.bytes);
+            }
+            sidecar::ensure_space(&roots.recycle, needed)?;
+        }
+
+        let entry = MaintenanceEntry {
+            lifecycle: LifecycleState::Hidden,
+            hidden_since: Some(now),
+            recycled_at: None,
+            purged_at: None,
+            ..requested.clone()
+        };
+        locked.state.entries.insert(key.clone(), entry.clone());
+        locked.state.cleaned.insert(
+            key,
+            CleanedRecord {
+                fingerprint: entry.fingerprint.clone(),
+                suppressed_remote,
+            },
+        );
+        let moved = move_hidden_session(locked, roots, &location, &entry, directory.is_some(), now);
+        if let Err(error) = moved {
+            if let Err(undo) = undo_clean(locked, roots, &location, &entry, previous) {
+                log::warn!("could not undo the interrupted clean, will retry later: {undo:#}");
+            }
+            return Err(error);
+        }
+        Ok(())
+    })
+}
+
+/// Return an interrupted clean to its starting point while the JSONL file is untouched.
+fn undo_clean(
+    locked: &mut super::state::LockedState<'_>,
+    roots: &MaintenanceRoots,
+    location: &SourceLocation,
+    entry: &MaintenanceEntry,
+    previous: Option<MaintenanceEntry>,
+) -> Result<()> {
+    if inspect_file(&location.root, &location.path()?, &entry.fingerprint)?.is_none() {
+        // Already moved: the journal finishes the operation instead.
+        return Ok(());
+    }
+    let final_relative = recycle_relative_path(entry);
+    let recycled =
+        sidecar::existing_directory(&roots.recycle, &recycled_sidecar_relative(&final_relative))?;
+    if let Some(recycled) = recycled {
+        let original = safe_join_within_root(
+            &location.root,
+            &sidecar::sidecar_relative_path(&location.relative),
+        )?;
+        sidecar::transfer(&recycled, &original)?;
+        if recycled.exists() {
+            sidecar::remove_copied(&recycled, &original)?;
+        }
+    }
+    let key = identity_key(&entry.identity);
+    match previous {
+        Some(previous) => locked.state.entries.insert(key.clone(), previous),
+        None => locked.state.entries.remove(&key),
+    };
+    locked.state.cleaned.remove(&key);
+    locked.state.pending = None;
+    locked.persist()
+}
+
+fn recycled_sidecar_relative(final_relative: &Path) -> PathBuf {
+    sidecar::recycled_sidecar_relative_path(final_relative)
+}
+
+fn recycled_sidecar(roots: &MaintenanceRoots, final_relative: &Path) -> Result<PathBuf> {
+    safe_join_within_root(&roots.recycle, &recycled_sidecar_relative(final_relative))
+}
+
+/// Remove the original companion directory once its recycled copy is complete.
+///
+/// The JSONL file has moved by now, so files that changed meanwhile must not block the
+/// journal; they are left in place instead.
+fn drop_source_sidecar(
+    roots: &MaintenanceRoots,
+    location: &SourceLocation,
+    final_relative: &Path,
+) -> Result<()> {
+    let Some(directory) = location.sidecar()? else {
+        return Ok(());
+    };
+    if !sidecar::remove_copied(&directory, &recycled_sidecar(roots, final_relative)?)? {
+        log::warn!(
+            "session directory changed while being recycled; kept the changed files in {}",
+            directory.display()
+        );
+    }
+    Ok(())
+}
+
 /// Restore a recycled session without overwriting different local content.
+///
+/// Its companion directory comes back with it when the recycle store holds one.
 pub(crate) fn restore_session(
     store: &StateStore,
     roots: &MaintenanceRoots,
     requested: &MaintenanceEntry,
-    _now: DateTime<Utc>,
+    access: MutationAccess,
 ) -> Result<()> {
     if requested.identity.source == SessionSource::Agy {
         anyhow::bail!("agy sessions are read-only and cannot be restored");
     }
-    store.reject_mapped_mutation(requested.identity.source, &requested.original_relative_path)?;
+    let location = locate_source(
+        store,
+        roots,
+        requested.identity.source,
+        &requested.original_relative_path,
+        access,
+    )?;
     store.transaction(|locked| {
         if locked.state.pending.is_some() {
             anyhow::bail!("cannot restore while another maintenance operation is pending")
@@ -201,9 +435,9 @@ pub(crate) fn restore_session(
             anyhow::bail!("stale maintenance entry for {key}");
         }
         if entry.lifecycle == LifecycleState::Visible {
-            let source_root = roots.source_root(entry.identity.source);
+            let source_root = location.root.as_path();
             validate_directory_root(source_root)?;
-            let destination = safe_join_within_root(source_root, &entry.original_relative_path)?;
+            let destination = location.path()?;
             verify_regular_fingerprint_within_root(source_root, &destination, &entry.fingerprint)?;
             ensure_recycle_root(&roots.recycle)?;
             let final_relative = recycle_relative_path(&entry);
@@ -226,18 +460,41 @@ pub(crate) fn restore_session(
             anyhow::bail!("session {key} is not recycled")
         }
 
-        let source_root = roots.source_root(entry.identity.source);
+        let source_root = location.root.as_path();
         validate_directory_root(source_root)?;
         ensure_recycle_root(&roots.recycle)?;
         let final_relative = recycle_relative_path(&entry);
         let final_path = safe_join_within_root(&roots.recycle, &final_relative)?;
         verify_regular_fingerprint_within_root(&roots.recycle, &final_path, &entry.fingerprint)?;
-        let destination = safe_join_within_root(source_root, &entry.original_relative_path)?;
+        let destination = location.path()?;
         if path_is_regular(&destination)? {
             verify_regular_fingerprint_within_root(source_root, &destination, &entry.fingerprint)
                 .with_context(|| format!("restore conflict: destination differs for {key}"))?;
         } else {
-            prepare_regular_file_destination(source_root, &entry.original_relative_path)?;
+            prepare_regular_file_destination(source_root, &location.relative)?;
+        }
+
+        let recycled_directory = sidecar::existing_directory(
+            &roots.recycle,
+            &recycled_sidecar_relative(&final_relative),
+        )?;
+        let directory = safe_join_within_root(
+            source_root,
+            &sidecar::sidecar_relative_path(&location.relative),
+        )?;
+        let mut needed = fs::metadata(&final_path)?.len();
+        if let Some(recycled) = &recycled_directory {
+            location.sidecar()?;
+            if let Some(conflict) = sidecar::first_conflict(recycled, &directory)? {
+                anyhow::bail!(
+                    "restore conflict: {} already holds different content",
+                    conflict.display()
+                );
+            }
+            needed = needed.saturating_add(sidecar::tree_stats(recycled)?.bytes);
+        }
+        if sidecar::crosses_volumes(source_root, &roots.recycle)? {
+            sidecar::ensure_space(source_root, needed)?;
         }
 
         let staging_relative = staging_relative_path(&final_relative);
@@ -248,15 +505,20 @@ pub(crate) fn restore_session(
             staging_relative_path: staging_relative,
             recycle_relative_path: final_relative,
             expected_fingerprint: entry.fingerprint.clone(),
+            sidecar: recycled_directory.is_some(),
         });
         locked.persist()?;
+
+        if let Some(recycled) = &recycled_directory {
+            sidecar::transfer(recycled, &directory)?;
+        }
 
         if !path_is_regular(&destination)? {
             copy_verified_file(
                 &final_path,
                 &roots.recycle,
                 source_root,
-                &entry.original_relative_path,
+                &location.relative,
                 &entry.fingerprint,
                 maybe_create_restore_destination_target_for_test,
             )?;
@@ -269,6 +531,10 @@ pub(crate) fn restore_session(
         verify_regular_fingerprint_within_root(source_root, &destination, &entry.fingerprint)?;
         remove_verified(&roots.recycle, &final_path, &entry.fingerprint)?;
 
+        if let Some(recycled) = recycled_directory.filter(|path| path.exists()) {
+            sidecar::remove_copied(&recycled, &directory)?;
+        }
+
         let current = locked
             .state
             .entries
@@ -278,6 +544,7 @@ pub(crate) fn restore_session(
         current.recycled_at = None;
         current.purged_at = None;
         locked.state.pending = None;
+        locked.state.cleaned.remove(&key);
         locked.persist()
     })
 }
@@ -337,8 +604,10 @@ pub(crate) fn purge_session(
             staging_relative_path: staging_relative_path(&final_relative),
             recycle_relative_path: final_relative,
             expected_fingerprint: entry.fingerprint.clone(),
+            sidecar: false,
         });
         locked.persist()?;
+        sidecar::delete_recycled(&roots.recycle, &recycle_relative_path(&entry))?;
         remove_verified(&roots.recycle, &final_path, &entry.fingerprint)?;
 
         let current = locked
@@ -368,12 +637,19 @@ pub(crate) fn reconcile_pending(
     store: &StateStore,
     roots: &MaintenanceRoots,
     now: DateTime<Utc>,
+    access: MutationAccess,
 ) -> Result<()> {
     store.transaction(|locked| {
         let Some(pending) = locked.state.pending.clone() else {
             return Ok(());
         };
-        store.reject_mapped_mutation(pending.identity.source, &pending.source_relative_path)?;
+        let location = locate_source(
+            store,
+            roots,
+            pending.identity.source,
+            &pending.source_relative_path,
+            access,
+        )?;
         let key = identity_key(&pending.identity);
         let entry = locked
             .state
@@ -384,9 +660,11 @@ pub(crate) fn reconcile_pending(
         validate_pending_binding(&entry, &pending)?;
         match pending.operation {
             PendingOperationKind::Recycle => {
-                reconcile_recycle(locked, roots, &entry, &pending, now)
+                reconcile_recycle(locked, roots, &location, &entry, &pending, now)
             }
-            PendingOperationKind::Restore => reconcile_restore(locked, roots, &entry, &pending),
+            PendingOperationKind::Restore => {
+                reconcile_restore(locked, roots, &location, &entry, &pending)
+            }
             PendingOperationKind::Purge => reconcile_purge(locked, roots, &entry, &pending, now),
         }
     })
@@ -395,14 +673,15 @@ pub(crate) fn reconcile_pending(
 fn reconcile_recycle(
     locked: &mut super::state::LockedState<'_>,
     roots: &MaintenanceRoots,
+    location: &SourceLocation,
     entry: &MaintenanceEntry,
     pending: &PendingOperation,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let source_root = roots.source_root(entry.identity.source);
+    let source_root = location.root.as_path();
     validate_directory_root(source_root)?;
     ensure_recycle_root(&roots.recycle)?;
-    let source = safe_join_within_root(source_root, &pending.source_relative_path)?;
+    let source = location.path()?;
     let staging = safe_join_within_root(&roots.recycle, &pending.staging_relative_path)?;
     let final_path = safe_join_within_root(&roots.recycle, &pending.recycle_relative_path)?;
     let mut source_state = inspect_file(source_root, &source, &pending.expected_fingerprint)?;
@@ -417,6 +696,15 @@ fn reconcile_recycle(
     if let (Some(staging_fp), Some(final_fp)) = (&staging_state, &final_state) {
         if staging_fp != final_fp {
             anyhow::bail!("pending recycle has different staging and final content")
+        }
+    }
+
+    if pending.sidecar && source_state.is_some() {
+        if let Some(directory) = location.sidecar()? {
+            sidecar::transfer(
+                &directory,
+                &recycled_sidecar(roots, &pending.recycle_relative_path)?,
+            )?;
         }
     }
 
@@ -471,6 +759,9 @@ fn reconcile_recycle(
     if final_state.is_none() {
         anyhow::bail!("pending recycle did not produce a final file")
     }
+    if pending.sidecar {
+        drop_source_sidecar(roots, location, &pending.recycle_relative_path)?;
+    }
 
     let current = locked
         .state
@@ -486,13 +777,14 @@ fn reconcile_recycle(
 fn reconcile_restore(
     locked: &mut super::state::LockedState<'_>,
     roots: &MaintenanceRoots,
+    location: &SourceLocation,
     entry: &MaintenanceEntry,
     pending: &PendingOperation,
 ) -> Result<()> {
-    let source_root = roots.source_root(entry.identity.source);
+    let source_root = location.root.as_path();
     validate_directory_root(source_root)?;
     ensure_recycle_root(&roots.recycle)?;
-    let destination = safe_join_within_root(source_root, &pending.source_relative_path)?;
+    let destination = location.path()?;
     let staging = safe_join_within_root(&roots.recycle, &pending.staging_relative_path)?;
     let final_path = safe_join_within_root(&roots.recycle, &pending.recycle_relative_path)?;
     let source_state = inspect_file(source_root, &destination, &pending.expected_fingerprint)?;
@@ -537,7 +829,7 @@ fn reconcile_restore(
             &final_path,
             &roots.recycle,
             source_root,
-            &pending.source_relative_path,
+            &location.relative,
             &pending.expected_fingerprint,
             noop_no_clobber_hook,
         )?;
@@ -559,6 +851,9 @@ fn reconcile_restore(
     if path_is_regular(&staging)? {
         remove_verified(&roots.recycle, &staging, &pending.expected_fingerprint)?;
     }
+    if pending.sidecar {
+        finish_restoring_sidecar(roots, location, &pending.recycle_relative_path)?;
+    }
 
     let current = locked
         .state
@@ -569,7 +864,42 @@ fn reconcile_restore(
     current.recycled_at = None;
     current.purged_at = None;
     locked.state.pending = None;
+    locked.state.cleaned.remove(&identity_key(&entry.identity));
     locked.persist()
+}
+
+/// Bring back what an interrupted restore left in the recycle store.
+///
+/// The session file is in place and may be in use, so newer files next to it win; the
+/// recycled versions of those stay in the store.
+fn finish_restoring_sidecar(
+    roots: &MaintenanceRoots,
+    location: &SourceLocation,
+    final_relative: &Path,
+) -> Result<()> {
+    let recycled =
+        sidecar::existing_directory(&roots.recycle, &recycled_sidecar_relative(final_relative))?;
+    let Some(recycled) = recycled else {
+        return Ok(());
+    };
+    location.sidecar()?;
+    let directory = safe_join_within_root(
+        &location.root,
+        &sidecar::sidecar_relative_path(&location.relative),
+    )?;
+    if let Some(conflict) = sidecar::first_conflict(&recycled, &directory)? {
+        log::warn!(
+            "restored session already changed {}; its recycled files stay in {}",
+            conflict.display(),
+            recycled.display()
+        );
+        return Ok(());
+    }
+    sidecar::transfer(&recycled, &directory)?;
+    if recycled.exists() {
+        sidecar::remove_copied(&recycled, &directory)?;
+    }
+    Ok(())
 }
 
 fn reconcile_purge(
@@ -589,6 +919,7 @@ fn reconcile_purge(
             anyhow::bail!("pending purge has a different staging and recycle file")
         }
     }
+    sidecar::delete_recycled(&roots.recycle, &pending.recycle_relative_path)?;
     if final_state.is_some() {
         remove_verified(&roots.recycle, &final_path, &pending.expected_fingerprint)?;
     }
@@ -940,7 +1271,8 @@ fn safe_component(value: &str) -> String {
     }
 }
 
-fn force_copy_fallback() -> bool {
+/// Whether tests asked for the copy path used across volumes.
+pub(super) fn force_copy_fallback() -> bool {
     #[cfg(debug_assertions)]
     if std::env::var_os("CCS_TEST_MAINTENANCE_FORCE_COPY").is_some() {
         return true;
@@ -1140,13 +1472,23 @@ mod tests {
         fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
         let state_path = fixture._dir.path().join("session-maintenance.json");
         let before = fs::read(&state_path).unwrap();
-        assert!(reconcile_pending(&fixture.store, &fixture.roots, fixture.now).is_err());
+        assert!(reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic
+        )
+        .is_err());
         assert!(
             recycle_session(&fixture.store, &fixture.roots, &fixture.entry, fixture.now).is_err()
         );
-        assert!(
-            restore_session(&fixture.store, &fixture.roots, &fixture.entry, fixture.now).is_err()
-        );
+        assert!(restore_session(
+            &fixture.store,
+            &fixture.roots,
+            &fixture.entry,
+            MutationAccess::Automatic
+        )
+        .is_err());
         assert!(
             purge_session(&fixture.store, &fixture.roots, &fixture.entry, fixture.now).is_err()
         );
@@ -1255,6 +1597,7 @@ mod tests {
                         staging_relative_path: staging_relative_path(&final_relative),
                         recycle_relative_path: final_relative,
                         expected_fingerprint: self.entry.fingerprint.clone(),
+                        sidecar: false,
                     });
                     Ok(())
                 })
@@ -1278,11 +1621,259 @@ mod tests {
                         staging_relative_path: staging_relative_path(&final_relative),
                         recycle_relative_path: final_relative,
                         expected_fingerprint: self.entry.fingerprint.clone(),
+                        sidecar: false,
                     });
                     Ok(())
                 })
                 .unwrap();
         }
+    }
+
+    impl RecycleFixture {
+        /// Not yet known to maintenance, with a companion directory.
+        fn unmanaged_with_sidecar() -> Self {
+            let fixture = Self::new(SessionSource::Claude);
+            fixture
+                .store
+                .update(|state| {
+                    state.entries.clear();
+                    Ok(())
+                })
+                .unwrap();
+            fs::create_dir_all(fixture.source_sidecar().join("subagents")).unwrap();
+            fs::write(fixture.source_sidecar().join("subagents/a.jsonl"), b"agent").unwrap();
+            fs::write(fixture.source_sidecar().join("result.txt"), b"result").unwrap();
+            fixture
+        }
+
+        fn source_sidecar(&self) -> PathBuf {
+            self.source_file.with_extension("")
+        }
+
+        fn recycled_sidecar(&self) -> PathBuf {
+            self.recycle_file().with_extension("sidecar")
+        }
+
+        fn clean(&self) -> Result<()> {
+            clean_session(&self.store, &self.roots, &self.entry, Vec::new(), self.now)
+        }
+
+        fn restore(&self) -> Result<()> {
+            restore_session(
+                &self.store,
+                &self.roots,
+                &self.entry,
+                MutationAccess::UserRequested,
+            )
+        }
+
+        fn reconcile(&self) -> Result<()> {
+            reconcile_pending(
+                &self.store,
+                &self.roots,
+                self.now,
+                MutationAccess::Automatic,
+            )
+        }
+
+        fn assert_recycled(&self) {
+            assert!(!self.source_file.exists());
+            assert!(!self.source_sidecar().exists());
+            assert_eq!(
+                fs::read(self.recycle_file()).unwrap(),
+                b"session contents\n"
+            );
+            assert_sidecar(&self.recycled_sidecar());
+            assert_eq!(self.load_entry().lifecycle, LifecycleState::Recycled);
+            assert!(self.store.load().unwrap().pending.is_none());
+        }
+
+        fn assert_in_place(&self) {
+            assert_eq!(fs::read(&self.source_file).unwrap(), b"session contents\n");
+            assert_sidecar(&self.source_sidecar());
+            assert!(!self.recycled_sidecar().exists());
+            assert!(self.store.load().unwrap().pending.is_none());
+        }
+
+        /// Put the state back to what the journal said before the operation finished.
+        fn reopen_journal(&self, operation: PendingOperationKind) {
+            let final_relative = recycle_relative_path(&self.entry);
+            let mut entry = self.entry.clone();
+            if operation == PendingOperationKind::Restore {
+                entry.lifecycle = LifecycleState::Recycled;
+            }
+            self.store
+                .update(|state| {
+                    state.entries.insert(identity_key(&entry.identity), entry);
+                    state.pending = Some(PendingOperation {
+                        identity: self.entry.identity.clone(),
+                        operation,
+                        source_relative_path: self.entry.original_relative_path.clone(),
+                        staging_relative_path: staging_relative_path(&final_relative),
+                        recycle_relative_path: final_relative,
+                        expected_fingerprint: self.entry.fingerprint.clone(),
+                        sidecar: true,
+                    });
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    fn assert_sidecar(directory: &Path) {
+        assert_eq!(
+            fs::read(directory.join("subagents/a.jsonl")).unwrap(),
+            b"agent"
+        );
+        assert_eq!(fs::read(directory.join("result.txt")).unwrap(), b"result");
+    }
+
+    fn with_forced_copy(run: impl FnOnce()) {
+        FORCE_COPY_FALLBACK.with(|value| value.set(true));
+        run();
+        FORCE_COPY_FALLBACK.with(|value| value.set(false));
+    }
+
+    #[test]
+    fn clean_and_restore_carry_the_session_directory() {
+        let round_trip = || {
+            let fixture = RecycleFixture::unmanaged_with_sidecar();
+            fixture.clean().unwrap();
+            fixture.assert_recycled();
+            fixture.restore().unwrap();
+            fixture.assert_in_place();
+            assert!(!fixture.recycle_file().exists());
+            assert!(fixture.store.load().unwrap().cleaned.is_empty());
+        };
+        round_trip();
+        with_forced_copy(round_trip);
+    }
+
+    #[test]
+    fn failed_clean_puts_the_session_directory_back() {
+        let attempt = || {
+            let fixture = RecycleFixture::unmanaged_with_sidecar();
+            FORCE_SOURCE_TO_STAGING_TARGET.with(|value| value.set(Some(false)));
+            FORCE_COPY_FINAL_TARGET.with(|value| value.set(Some(false)));
+            let result = fixture.clean();
+            FORCE_SOURCE_TO_STAGING_TARGET.with(|value| value.set(None));
+            FORCE_COPY_FINAL_TARGET.with(|value| value.set(None));
+            assert!(result.is_err());
+            fixture.assert_in_place();
+            let state = fixture.store.load().unwrap();
+            assert!(state.entries.is_empty());
+            assert!(state.cleaned.is_empty());
+        };
+        attempt();
+        with_forced_copy(attempt);
+    }
+
+    #[test]
+    fn interrupted_clean_finishes_from_every_step() {
+        // Only journaled.
+        let fixture = RecycleFixture::unmanaged_with_sidecar();
+        fixture.reopen_journal(PendingOperationKind::Recycle);
+        fixture.reconcile().unwrap();
+        fixture.assert_recycled();
+
+        // Directory partly copied.
+        let fixture = RecycleFixture::unmanaged_with_sidecar();
+        fixture.reopen_journal(PendingOperationKind::Recycle);
+        fs::create_dir_all(fixture.recycled_sidecar()).unwrap();
+        fs::write(fixture.recycled_sidecar().join("result.txt"), b"result").unwrap();
+        fixture.reconcile().unwrap();
+        fixture.assert_recycled();
+
+        // Session file moved, original directory only partly removed.
+        let fixture = RecycleFixture::unmanaged_with_sidecar();
+        fixture.clean().unwrap();
+        fixture.reopen_journal(PendingOperationKind::Recycle);
+        fs::create_dir_all(fixture.source_sidecar()).unwrap();
+        fs::write(fixture.source_sidecar().join("result.txt"), b"result").unwrap();
+        fixture.reconcile().unwrap();
+        fixture.assert_recycled();
+    }
+
+    #[test]
+    fn interrupted_restore_finishes_and_keeps_newer_files() {
+        let fixture = RecycleFixture::unmanaged_with_sidecar();
+        fixture.clean().unwrap();
+        fixture.reopen_journal(PendingOperationKind::Restore);
+        fs::rename(fixture.recycled_sidecar(), fixture.source_sidecar()).unwrap();
+        fixture.reconcile().unwrap();
+        fixture.assert_in_place();
+
+        // The restored session wrote to its directory before the journal was settled.
+        let fixture = RecycleFixture::unmanaged_with_sidecar();
+        fixture.clean().unwrap();
+        fixture.reopen_journal(PendingOperationKind::Restore);
+        fs::create_dir_all(fixture.source_sidecar()).unwrap();
+        fs::write(fixture.source_sidecar().join("result.txt"), b"newer").unwrap();
+        fixture.reconcile().unwrap();
+        assert!(fixture.source_file.exists());
+        assert_eq!(
+            fs::read(fixture.source_sidecar().join("result.txt")).unwrap(),
+            b"newer"
+        );
+        assert_sidecar(&fixture.recycled_sidecar());
+        assert!(fixture.store.load().unwrap().pending.is_none());
+    }
+
+    #[test]
+    fn restore_refuses_a_directory_with_different_content() {
+        let fixture = RecycleFixture::unmanaged_with_sidecar();
+        fixture.clean().unwrap();
+        fs::create_dir_all(fixture.source_sidecar()).unwrap();
+        fs::write(fixture.source_sidecar().join("result.txt"), b"other").unwrap();
+        assert!(fixture.restore().is_err());
+        assert!(!fixture.source_file.exists());
+        assert_sidecar(&fixture.recycled_sidecar());
+        assert!(fixture.store.load().unwrap().pending.is_none());
+    }
+
+    #[test]
+    fn clean_rechecks_keep_content_and_existing_copy_under_the_lock() {
+        let fixture = RecycleFixture::unmanaged_with_sidecar();
+        let mut keep = fixture.entry.clone();
+        keep.lifecycle = LifecycleState::Visible;
+        keep.keep = true;
+        let key = identity_key(&keep.identity);
+        fixture
+            .store
+            .update(|state| {
+                state.entries.insert(key.clone(), keep);
+                Ok(())
+            })
+            .unwrap();
+        assert!(fixture.clean().is_err());
+        fixture.assert_in_place();
+        assert!(fixture.load_entry().keep);
+
+        fixture
+            .store
+            .update(|state| {
+                state.entries.clear();
+                Ok(())
+            })
+            .unwrap();
+        fs::write(&fixture.source_file, b"still being written\n").unwrap();
+        assert!(fixture.clean().is_err());
+        assert_sidecar(&fixture.source_sidecar());
+
+        fs::write(&fixture.source_file, b"session contents\n").unwrap();
+        fixture.clean().unwrap();
+        fs::write(&fixture.source_file, b"session contents\n").unwrap();
+        assert!(fixture.clean().is_err());
+        assert!(fixture.source_file.exists());
+    }
+
+    #[test]
+    fn purge_removes_the_recycled_directory() {
+        let fixture = RecycleFixture::unmanaged_with_sidecar();
+        fixture.clean().unwrap();
+        purge_session(&fixture.store, &fixture.roots, &fixture.entry, fixture.now).unwrap();
+        assert!(!fixture.recycled_sidecar().exists());
+        assert!(!fixture.recycle_file().exists());
     }
 
     #[test]
@@ -1372,7 +1963,13 @@ mod tests {
         fs::copy(&fixture.source_file, &final_path).unwrap();
         fs::remove_file(&fixture.source_file).unwrap();
         fixture.set_pending_recycle();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Recycled);
     }
 
@@ -1394,7 +1991,13 @@ mod tests {
     fn reconcile_source_only_finishes_recycle() {
         let fixture = RecycleFixture::new(SessionSource::Claude);
         fixture.set_pending_recycle();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(!fixture.source_file.exists());
         assert!(fixture.recycle_file().exists());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Recycled);
@@ -1406,7 +2009,13 @@ mod tests {
         fs::create_dir_all(fixture.staging_file().parent().unwrap()).unwrap();
         fs::rename(&fixture.source_file, fixture.staging_file()).unwrap();
         fixture.set_pending_recycle();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(!fixture.staging_file().exists());
         assert!(fixture.recycle_file().exists());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Recycled);
@@ -1418,8 +2027,20 @@ mod tests {
         fs::create_dir_all(fixture.staging_file().parent().unwrap()).unwrap();
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         fixture.set_pending_recycle();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(!fixture.source_file.exists());
         assert!(!fixture.staging_file().exists());
         assert!(fixture.recycle_file().exists());
@@ -1433,7 +2054,12 @@ mod tests {
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         fixture.set_pending_recycle();
         FORCE_RECONCILE_FINAL_REGULAR_REPLACEMENT.with(|flag| flag.set(true));
-        let result = reconcile_pending(&fixture.store, &fixture.roots, fixture.now);
+        let result = reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        );
         FORCE_RECONCILE_FINAL_REGULAR_REPLACEMENT.with(|flag| flag.set(false));
         assert!(result.is_err());
         assert!(fixture.source_file.exists());
@@ -1454,7 +2080,12 @@ mod tests {
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         fixture.set_pending_recycle();
         FORCE_RECONCILE_FINAL_SYMLINK_REPLACEMENT.with(|flag| flag.set(true));
-        let result = reconcile_pending(&fixture.store, &fixture.roots, fixture.now);
+        let result = reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        );
         FORCE_RECONCILE_FINAL_SYMLINK_REPLACEMENT.with(|flag| flag.set(false));
         assert!(result.is_err());
         assert!(fixture.source_file.exists());
@@ -1541,7 +2172,12 @@ mod tests {
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         fixture.set_pending_recycle();
         FORCE_STAGING_TO_FINAL_TARGET.with(|mode| mode.set(Some(false)));
-        let result = reconcile_pending(&fixture.store, &fixture.roots, fixture.now);
+        let result = reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        );
         FORCE_STAGING_TO_FINAL_TARGET.with(|mode| mode.set(None));
         assert!(result.is_err());
         assert!(fixture.source_file.exists());
@@ -1560,7 +2196,12 @@ mod tests {
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         fixture.set_pending_recycle();
         FORCE_STAGING_TO_FINAL_TARGET.with(|mode| mode.set(Some(true)));
-        let result = reconcile_pending(&fixture.store, &fixture.roots, fixture.now);
+        let result = reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        );
         FORCE_STAGING_TO_FINAL_TARGET.with(|mode| mode.set(None));
         result.unwrap();
         assert!(!fixture.source_file.exists());
@@ -1624,7 +2265,7 @@ mod tests {
             &fixture.store,
             &fixture.roots,
             &fixture.load_entry(),
-            fixture.now,
+            MutationAccess::Automatic,
         );
         FORCE_RESTORE_DESTINATION_TARGET.with(|mode| mode.set(None));
         assert!(result.is_err());
@@ -1643,7 +2284,7 @@ mod tests {
             &fixture.store,
             &fixture.roots,
             &fixture.load_entry(),
-            fixture.now,
+            MutationAccess::Automatic,
         );
         FORCE_RESTORE_DESTINATION_TARGET.with(|mode| mode.set(None));
         result.unwrap();
@@ -1662,7 +2303,7 @@ mod tests {
             &fixture.store,
             &fixture.roots,
             &fixture.load_entry(),
-            fixture.now,
+            MutationAccess::Automatic,
         );
         FORCE_RESTORE_DESTINATION_SYMLINK.with(|flag| flag.set(false));
         assert!(result.is_err());
@@ -1693,7 +2334,13 @@ mod tests {
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         fs::remove_file(&fixture.source_file).unwrap();
         fixture.set_pending_recycle();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(!fixture.staging_file().exists());
         assert!(fixture.recycle_file().exists());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Recycled);
@@ -1708,7 +2355,13 @@ mod tests {
         fs::write(fixture.recycle_file(), b"different").unwrap();
         fs::remove_file(&fixture.source_file).unwrap();
         fixture.set_pending_recycle();
-        assert!(reconcile_pending(&fixture.store, &fixture.roots, fixture.now).is_err());
+        assert!(reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic
+        )
+        .is_err());
         assert!(fixture.staging_file().exists());
         assert!(fixture.recycle_file().exists());
         assert!(fixture.store.load().unwrap().pending.is_some());
@@ -1722,7 +2375,13 @@ mod tests {
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         fs::write(fixture.recycle_file(), b"different").unwrap();
         fixture.set_pending_recycle();
-        assert!(reconcile_pending(&fixture.store, &fixture.roots, fixture.now).is_err());
+        assert!(reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic
+        )
+        .is_err());
         assert!(fixture.source_file.exists());
         assert!(fixture.staging_file().exists());
         assert!(fixture.recycle_file().exists());
@@ -1735,7 +2394,13 @@ mod tests {
         fs::create_dir_all(fixture.recycle_file().parent().unwrap()).unwrap();
         fs::copy(&fixture.source_file, fixture.recycle_file()).unwrap();
         fixture.set_pending_recycle();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(!fixture.source_file.exists());
         assert!(fixture.recycle_file().exists());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Recycled);
@@ -1749,7 +2414,13 @@ mod tests {
         fs::copy(&fixture.source_file, fixture.recycle_file()).unwrap();
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         fixture.set_pending_recycle();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(!fixture.source_file.exists());
         assert!(!fixture.staging_file().exists());
         assert!(fixture.recycle_file().exists());
@@ -1762,7 +2433,13 @@ mod tests {
         fs::create_dir_all(fixture.recycle_file().parent().unwrap()).unwrap();
         fs::write(fixture.recycle_file(), b"different").unwrap();
         fixture.set_pending_recycle();
-        assert!(reconcile_pending(&fixture.store, &fixture.roots, fixture.now).is_err());
+        assert!(reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic
+        )
+        .is_err());
         assert!(fixture.source_file.exists());
         assert!(fixture.recycle_file().exists());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Hidden);
@@ -1774,7 +2451,13 @@ mod tests {
         let fixture = RecycleFixture::new(SessionSource::Codex);
         fs::remove_file(&fixture.source_file).unwrap();
         fixture.set_pending_recycle();
-        assert!(reconcile_pending(&fixture.store, &fixture.roots, fixture.now).is_err());
+        assert!(reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic
+        )
+        .is_err());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Hidden);
         assert!(fixture.store.load().unwrap().pending.is_some());
     }
@@ -1798,7 +2481,7 @@ mod tests {
             &fixture.store,
             &fixture.roots,
             &fixture.load_entry(),
-            fixture.now,
+            MutationAccess::Automatic,
         );
         assert!(restored.is_err());
         assert!(fixture.source_file.exists());
@@ -1810,7 +2493,13 @@ mod tests {
         let fixture = RecycleFixture::new(SessionSource::Claude);
         recycle_session(&fixture.store, &fixture.roots, &fixture.entry, fixture.now).unwrap();
         let recycled = fixture.load_entry();
-        restore_session(&fixture.store, &fixture.roots, &recycled, fixture.now).unwrap();
+        restore_session(
+            &fixture.store,
+            &fixture.roots,
+            &recycled,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(fixture.source_file.exists());
         assert!(!fixture.recycle_file().exists());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Visible);
@@ -1836,11 +2525,18 @@ mod tests {
                     staging_relative_path: staging_relative_path(&final_relative),
                     recycle_relative_path: final_relative,
                     expected_fingerprint: recycled.fingerprint.clone(),
+                    sidecar: false,
                 });
                 Ok(())
             })
             .unwrap();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(fixture.source_file.exists());
         assert!(!fixture.recycle_file().exists());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Visible);
@@ -1855,12 +2551,24 @@ mod tests {
         fixture.set_pending_restore();
         fs::create_dir_all(fixture.staging_file().parent().unwrap()).unwrap();
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(fixture.source_file.exists());
         assert!(!fixture.staging_file().exists());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Visible);
         assert!(fixture.store.load().unwrap().pending.is_none());
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(fixture.source_file.exists());
         assert!(!fixture.staging_file().exists());
     }
@@ -1875,7 +2583,12 @@ mod tests {
         fs::create_dir_all(fixture.staging_file().parent().unwrap()).unwrap();
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         FORCE_RESTORE_STAGING_REGULAR_REPLACEMENT.with(|flag| flag.set(true));
-        let result = reconcile_pending(&fixture.store, &fixture.roots, fixture.now);
+        let result = reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        );
         FORCE_RESTORE_STAGING_REGULAR_REPLACEMENT.with(|flag| flag.set(false));
         assert!(result.is_err());
         assert!(fixture.source_file.exists());
@@ -1897,7 +2610,12 @@ mod tests {
         fs::create_dir_all(fixture.staging_file().parent().unwrap()).unwrap();
         fs::copy(&fixture.source_file, fixture.staging_file()).unwrap();
         FORCE_RESTORE_STAGING_SYMLINK_REPLACEMENT.with(|flag| flag.set(true));
-        let result = reconcile_pending(&fixture.store, &fixture.roots, fixture.now);
+        let result = reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        );
         FORCE_RESTORE_STAGING_SYMLINK_REPLACEMENT.with(|flag| flag.set(false));
         assert!(result.is_err());
         assert!(fixture.source_file.exists());
@@ -1911,7 +2629,12 @@ mod tests {
         recycle_session(&fixture.store, &fixture.roots, &fixture.entry, fixture.now).unwrap();
         fixture.set_pending_restore();
         FORCE_RESTORE_DESTINATION_REPLACEMENT.with(|flag| flag.set(true));
-        let result = reconcile_pending(&fixture.store, &fixture.roots, fixture.now);
+        let result = reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        );
         FORCE_RESTORE_DESTINATION_REPLACEMENT.with(|flag| flag.set(false));
         assert!(result.is_err());
         assert_eq!(
@@ -1939,11 +2662,18 @@ mod tests {
                     staging_relative_path: staging_relative_path(&final_relative),
                     recycle_relative_path: final_relative,
                     expected_fingerprint: recycled.fingerprint.clone(),
+                    sidecar: false,
                 });
                 Ok(())
             })
             .unwrap();
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::PurgedLocal);
         assert!(fixture.load_entry().purged_at.is_some());
     }
@@ -1968,7 +2698,7 @@ mod tests {
             &fixture.store,
             &fixture.roots,
             &fixture.load_entry(),
-            fixture.now,
+            MutationAccess::Automatic,
         );
         FORCE_RESTORE_DESTINATION_REPLACEMENT.with(|flag| flag.set(false));
         assert!(result.is_err());
@@ -1993,11 +2723,18 @@ mod tests {
                     staging_relative_path: staging_relative_path(&final_relative),
                     recycle_relative_path: final_relative,
                     expected_fingerprint: fixture.entry.fingerprint.clone(),
+                    sidecar: false,
                 });
                 Ok(())
             })
             .unwrap();
-        assert!(reconcile_pending(&fixture.store, &fixture.roots, fixture.now).is_err());
+        assert!(reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic
+        )
+        .is_err());
         assert!(fixture.source_file.exists());
         assert!(fixture.recycle_file().exists());
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Hidden);
@@ -2063,14 +2800,14 @@ mod tests {
             &recycle_fixture.store,
             &recycle_fixture.roots,
             &restore_entry,
-            recycle_fixture.now,
+            MutationAccess::Automatic,
         )
         .unwrap();
         restore_session(
             &recycle_fixture.store,
             &recycle_fixture.roots,
             &recycle_fixture.load_entry(),
-            recycle_fixture.now,
+            MutationAccess::Automatic,
         )
         .unwrap();
 
@@ -2119,7 +2856,13 @@ mod tests {
         assert!(result.is_err());
         assert!(fixture.source_file.exists());
         assert!(fixture.store.load().unwrap().pending.is_some());
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert!(!fixture.source_file.exists());
         assert!(fixture.recycle_file().exists());
     }
@@ -2134,7 +2877,13 @@ mod tests {
         assert!(!fixture.source_file.exists());
         assert!(fixture.recycle_file().exists());
         assert!(fixture.store.load().unwrap().pending.is_some());
-        reconcile_pending(&fixture.store, &fixture.roots, fixture.now).unwrap();
+        reconcile_pending(
+            &fixture.store,
+            &fixture.roots,
+            fixture.now,
+            MutationAccess::Automatic,
+        )
+        .unwrap();
         assert_eq!(fixture.load_entry().lifecycle, LifecycleState::Recycled);
     }
 }

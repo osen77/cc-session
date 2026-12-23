@@ -66,6 +66,21 @@ pub(crate) struct PendingOperation {
     pub staging_relative_path: PathBuf,
     pub recycle_relative_path: PathBuf,
     pub expected_fingerprint: String,
+    /// The operation also carries the session's companion directory.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidecar: bool,
+}
+
+/// Extra facts about a session the user recycled with `ccs session clean`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct CleanedRecord {
+    /// Revision the record describes; it says nothing about any other revision.
+    pub fingerprint: String,
+    /// Sync-repository copies holding nothing the recycled revision lacks. Pushing
+    /// normalizes files, so these digests differ from `fingerprint` although a pull
+    /// must not bring them back.
+    #[serde(default)]
+    pub suppressed_remote: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +88,9 @@ pub(crate) struct MaintenanceState {
     pub version: u32,
     pub entries: HashMap<String, MaintenanceEntry>,
     pub pending: Option<PendingOperation>,
+    /// Sessions recycled by an explicit clean, keyed like `entries`.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub cleaned: HashMap<String, CleanedRecord>,
 }
 
 impl Default for MaintenanceState {
@@ -81,11 +99,19 @@ impl Default for MaintenanceState {
             version: STATE_VERSION,
             entries: HashMap::new(),
             pending: None,
+            cleaned: HashMap::new(),
         }
     }
 }
 
 impl MaintenanceState {
+    /// The clean record of an entry, when it still describes the entry's revision.
+    pub(crate) fn cleaned_record(&self, entry: &MaintenanceEntry) -> Option<&CleanedRecord> {
+        self.cleaned
+            .get(&identity_key(&entry.identity))
+            .filter(|record| record.fingerprint == entry.fingerprint)
+    }
+
     /// Return whether a missing sync-repository path belongs to a locally suppressed Claude session.
     pub(crate) fn is_suppressed_missing_session(&self, relative: &Path) -> bool {
         let Some(session_id) = claude_session_id_from_path(relative) else {
@@ -129,6 +155,7 @@ impl MaintenanceState {
         });
         if matches {
             self.entries.remove(&key);
+            self.cleaned.remove(&key);
         }
         matches
     }
@@ -321,6 +348,18 @@ impl LockedState<'_> {
 }
 
 impl StateStore {
+    /// Configuration stored beside this state; defaults when there is none.
+    pub(crate) fn filter_config(&self) -> Result<crate::filter::FilterConfig> {
+        match fs::read_to_string(self.state_path.with_file_name("config.toml")) {
+            Ok(text) => Ok(toml::from_str(&text)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(crate::filter::FilterConfig::default())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Refuse automatic changes to Claude sessions stored outside the regular tree.
     pub(crate) fn reject_mapped_mutation(
         &self,
         source: SessionSource,
@@ -329,12 +368,7 @@ impl StateStore {
         if source != SessionSource::Claude {
             return Ok(());
         }
-        let path = self.state_path.with_file_name("config.toml");
-        let config = match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str::<crate::filter::FilterConfig>(&text)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
-        };
+        let config = self.filter_config()?;
         if config.external_projects_root.is_some()
             || config
                 .project_roots
@@ -474,6 +508,7 @@ mod tests {
             staging_relative_path: PathBuf::from("staging/session.jsonl"),
             recycle_relative_path: PathBuf::from("recycle/session.jsonl"),
             expected_fingerprint: "fingerprint".to_string(),
+            sidecar: false,
         }
     }
 

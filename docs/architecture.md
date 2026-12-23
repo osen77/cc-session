@@ -23,14 +23,17 @@ claude-code-sync/
 │   ├── session_model.rs     # 多来源 session identity 与摘要模型
 │   ├── session_cache.rs     # 可重建的 session index cache（v6）
 │   ├── session_search.rs    # search 文本索引（增量）、原始字节预过滤、当前项目识别
+│   ├── session_cleanup.rs   # session clean 的分类与保护规则（纯函数）
+│   ├── session_ignore.rs    # search 忽略规则（路径组件前缀 / 项目名）
 │   ├── session_maintenance/ # 测试会话分类、生命周期、状态与回收事务
 │   │   ├── classifier.rs    # 保守纯分类器与硬保护
 │   │   ├── state.rs         # source-qualified registry、锁与 pending journal
+│   │   ├── sidecar.rs       # 会话附属目录的搬移（可重复执行，不覆盖）
 │   │   └── recycle.rs       # 三来源 no-clobber 回收/恢复/purge
 │   ├── scm/                 # 版本控制抽象层（git.rs / hg.rs / lfs.rs）
 │   ├── merge.rs / conflict.rs / interactive_conflict.rs
 │   ├── nav_select.rs        # 自研交互菜单组件
-│   ├── handlers/            # session/search.rs 为 search 子模块；setup / update / automate / config_sync / platform_filter / session / hooks / wrapper / unlock_delete
+│   ├── handlers/            # session/{search,ignore,clean}.rs 为子模块；setup / update / automate / config_sync / platform_filter / session / hooks / wrapper / unlock_delete
 │   ├── history/ / undo/ / filter.rs / config.rs
 └── docs/
     └── user-guide.md        # 用户指南
@@ -69,6 +72,9 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 生命周期：活动满 24h → Hidden；首次隐藏满 7d → Recycled；首次隐藏满 30d → PurgedLocal；每次最多 50 个文件动作。
 - `list/projects/overview/interactive` 默认隐藏 Hidden/Recycled（`--include-hidden` 显示）；`search` 默认包含（`--active-only` 排除）。
 - 回收事务在触碰 source 前写 pending journal，校验 trusted-root、regular non-symlink、fingerprint 与 no-clobber。
+- 外置项目根：`recycle.rs::MutationAccess` 区分发起者。`Automatic`（`run_maintenance`、`keep`）对外置 Claude 项目一律拒绝；`UserRequested` 只给 `session clean` / `session restore`，经 `project_roots::file_boundary` 取得已验证的物理根。不要把前者放开：积压的回收记录会在下一次 `list` 时被永久清除。
+- 附属目录 `<session_id>/` 只由显式 clean 带走，存为回收副本旁的 `<fingerprint>.sidecar`。顺序是 journal → 附属目录 → 主文件 → 删除源附属目录；主文件移动前失败则原路退回，之后由 `reconcile_pending` 完成。自动回收不移动附属目录，恢复和 purge 见到就一并处理。跨卷时先检查剩余空间。
+- `MaintenanceState::cleaned` 记录 clean 时同步仓库里“不比本地多内容”的副本指纹。push 会改写字节，只比对本地指纹会让下一次 pull 把会话拉回来。
 - 自动维护不写 tombstone；Claude Recycled/PurgedLocal 对同 remote fingerprint 做 pull suppression，changed revision 延迟到单文件落地后 CAS 清 suppression。`purged_local` 仅清本机回收副本，跨设备永久删除只允许显式 `session delete` 或手动 `push --prune`。
 - `RepeatedTitleBurst`（跨会话信号）：同一逐字标题 60 分钟内 ≥3 次才计分，由 `repeated_title_bursts()` 预扫描，classifier 保持纯函数。
 
@@ -86,6 +92,7 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 交互菜单用自研 `src/nav_select.rs`（`←` 返回，`→/Enter` 进入，支持子串过滤与 CJK 2 列宽度截断）；按键逻辑在纯 `NavState`；菜单下标由 `session_menu_slot` 与 `build_session_menu_options` 保持同步。
 - 会话标题（`parser.rs::title()`）优先级：`custom-title` > 最后一条非空 `ai-title` > 第一条真实用户消息（跳过 `<ide_opened_file>`、`<ide_selection>`、`Warmup` 等）。标题取自 `ai-title` 时，`SessionSummary::first_prompt_title` 保留首句，维护分类与 `is_valid` 走 `classification_title()`，展示标题变化不影响隐藏/回收判定。
 - `ccs unlock-delete`（默认 15 分钟，存 `config_dir/delete-unlock.json`）：被动过期、fail-safe（文件损坏/缺失回退保护），窗口期内 push 自动等价 `--prune` 不写 tombstone。
+- `session clean`（`handlers/session/clean.rs`）用 ObserveOnly 扫描后读索引缓存得到清单，因为列表会略去空会话；`entrypoint` 流式读取，不进缓存。长短按 JSONL 的 user/assistant 记录数算，不用 `message_count`：后者按轮次计，一句提示跑几百次工具调用也只算 2 条。`--remote` 复用 `commit_batch_deletion` 单次提交；`restore` 先移除 tombstone 再移回文件，否则下次 pull 会再次删除。
 
 ### 7. 会话检索 (`handlers/session/search.rs`, `session_search.rs`)
 - 内容分三档（`ContentMode`）：`Compact` 给终端阅读，工具调用折叠成一行；`Full` 给 JSON 和钻取，保留全文和工具输入，即 `ConversationSession::tool_use_search_text` 里的命令/路径/pattern/prompt；`Search` = `Full` 再加上隐藏的 `tool_output`，只用来匹配，不输出。
@@ -93,6 +100,7 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 第 2 遍：工具输出。条件是 `--deep`，或第 1 遍零命中且识别出当前项目；第 1 遍已命中的会话跳过。先用 `KeywordPrefilter`（aho-corasick、ASCII 大小写不敏感、8MB 分块带重叠）在原始字节上判断 All/Some/None，再按 `Search` 模式解析。JSON 转义字符或有大小写的非 ASCII 字符没法在字节层判断，这类关键词一律当作"存在"，宁可多扫一个文件，不漏判。
 - 排序依次比较：AND 优先于 OR，消息证据优先于只有工具输出的证据，当前会话（`CLAUDE_CODE_SESSION_ID`）排最后，最后按 score（时间、命中量、邻近度，当前项目 +0.15）。
 - 项目范围：`-p` 与交互菜单的项目内搜索走 `ProjectSearchScope`，范围是项目本身，再加上 cwd 落在该项目某个 cwd 子目录下的会话。cwd 按 `/` 和 `\` 拆分做组件前缀比较，home 及其祖先不作为根。因此 `-p` 时先全量扫描再过滤。`list`/计数仍走 `project_name_matches` 精确匹配。
+- 忽略：`[session_search] ignore` 在 `-p` 过滤之后由 `session_ignore::split_ignored` 分出，影响会话、memory 和 fallback；`-p`、交互菜单（已选定项目）与 `--include-ignored` 不忽略。当前项目识别用完整列表；GC 的存活集合必须包含被忽略的会话，否则它们的索引会被当成孤儿删掉。
 - 输出：`-n` 按会话数截断，每个会话最多 3 条；零命中时给 `fallback`（当前项目最近会话）和 `hint`。只有在全来源、无 `-p`、非 `--active-only`、扫描没降级时才 GC 孤儿索引。
 
 ## 单元测试与调试清单

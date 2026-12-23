@@ -232,7 +232,7 @@ impl NavState {
 /// Truncate to a display width (CJK chars count as 2 columns), appending `…`
 /// when the string was cut. Guarantees the result fits within `max_cols`, which
 /// the renderer relies on to keep one option per terminal row.
-fn truncate_to_width(text: &str, max_cols: usize) -> String {
+pub(crate) fn truncate_to_width(text: &str, max_cols: usize) -> String {
     let total: usize = text.chars().map(|c| c.width().unwrap_or(0)).sum();
     if total <= max_cols {
         return text.to_string();

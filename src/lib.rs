@@ -144,7 +144,9 @@ pub mod report;
 pub mod sync;
 
 pub mod session_cache;
+pub(crate) mod session_cleanup;
 pub mod session_diagnostics;
+pub(crate) mod session_ignore;
 pub mod session_maintenance;
 pub mod session_model;
 pub mod session_search;

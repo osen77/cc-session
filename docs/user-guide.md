@@ -535,6 +535,11 @@ ccs session search "验证脚本 打包脚本" --phrase
 # 连工具输出（命令输出、读文件结果、报错）一起搜；全量读原始 JSONL，较慢
 ccs session search "checksum mismatch" --deep
 
+# 选择搜索时默认跳过的项目（多选菜单）
+ccs session ignore
+ccs session ignore --add eval-demo ~/work/evals    # 脚本用法；--remove 移除，--list 查看
+ccs session search "关键词" --include-ignored       # 这一次连被忽略的一起搜
+
 # 以 - 开头的词用 -- 隔开
 ccs session search -- --max-columns
 
@@ -579,6 +584,8 @@ ccs session keep <session-id>
 
 **项目范围。** `search -p X` 和交互菜单里的项目内搜索，除了项目 X 本身，也会搜在 X 的子目录里开的会话。ccs 按会话所在的最深目录给项目命名，所以在 `ux-workspace/projects/ppt-optimization` 里开的会话归在 `ppt-optimization` 下。在 `ux-workspace` 里搜它也能搜到，交互结果会在括号里标出 `ppt-optimization`。home 目录和它的上级目录不参与扩展。会话列表、`list -p` 和项目计数仍按项目名精确划分。
 
+**忽略项目。** `ccs session ignore` 选出的项目不参与默认搜索，包括它们的 memory 文件和零命中兜底。规则存在本机 `config.toml` 的 `[session_search] ignore`，不跨设备同步，写法有两种：绝对路径（可用 `~` 开头）匹配该目录及其下所有会话，按完整目录名比较，所以 `/work/evals` 不会命中 `/work/evals-2`；其他写法按项目名精确匹配，不区分大小写。菜单里，同一父目录下有 3 个以上项目时会多出“整个目录”一项。用 `-p` 指明项目，或在交互菜单里进入某个项目搜索时，忽略规则不生效。JSON 的 `ignored_sessions` 是本次跳过的会话数。`list`、`projects`、`overview` 不受影响。
+
 **结果数量。** `-n` 限制的是会话数（memory 文件同理），默认 10；每个会话最多展示 3 条命中，JSON 中 `match_count` 给出该会话的完整命中数（上限 20），`total_sessions` 给出命中会话总数。标题在 JSON 中截到 120 字。
 
 **调用方上下文。** 运行在 Claude Code 里时（有 `CLAUDE_CODE_SESSION_ID`），当前会话会排到最后并标 `(current)`。当前会话里有你刚输入的查询本身，它的内容也已经在上下文里了。当前项目的会话有小幅加分。当前项目按以下顺序确定：`-p` 指定的项目、当前会话所属项目、cwd 最近祖先目录对应的项目、cwd 目录名。`-p` 不区分大小写。
@@ -588,6 +595,29 @@ ccs session keep <session-id>
 **邻近度排序。** 多关键词命中时，同一条消息内关键词挨得越近，排序越靠前：搜「A B」而原文写作「AB」或「A和B」的会话会显著上浮。这是加权而非硬性置顶，时间新旧与命中次数仍然参与打分。文本输出用 ⚡ 标记完全相邻的命中，JSON 输出对应 `proximity`（0–1，越大越近）与 `keyword_gap`（关键词之间的字符间隔，`0` 表示相邻，`null` 表示 OR 部分命中）。
 
 ### 测试会话维护
+
+**清理无用会话。** `ccs session clean` 找出空会话、临时目录里跑的会话和脚本调用，按项目分组，勾选后移入回收区：
+
+```bash
+ccs session clean                 # 多选菜单；非终端环境只预览
+ccs session clean --dry-run       # 只看会清理什么（加 --json 输出完整清单）
+ccs session clean --yes           # 不询问，只清理默认勾选的部分
+ccs session clean -p my-project -s claude
+ccs session clean --yes --remote  # 同时从同步仓库删除，让其他设备也删
+```
+
+| 类别 | 条件 | 默认勾选 |
+|---|---|---|
+| 空会话 | 没有用户消息，也没有助手消息 | 是 |
+| 临时目录 | 工作目录在 `/tmp`、`/var/folders` 等临时目录下 | 是 |
+| 脚本调用 | 由 `claude -p` 或 SDK 启动，用户与助手记录（含工具调用）不超过 6 条 | 是 |
+| 较长的脚本调用 | 同上，但超过 6 条 | 否 |
+| 项目目录已不存在 | 目录没了，且该项目不超过 2 个会话 | 否 |
+| 零散小项目 | 项目不超过 2 个会话，且用户消息不超过 2 条 | 否 |
+
+24 小时内有活动的、`keep` 过的、有自定义标题的和当前会话不会列出，Agy 会话只读，也不处理。会话的附属目录（子代理记录、工具输出）跟随主文件一起移动，`ccs session restore <id>` 一起恢复并把会话标记为保留。回收区在 ccs 配置目录的 `session-recycle/` 下；会话存在另一块磁盘时，移动会占用配置目录所在磁盘的空间，不够时不会动任何文件。
+
+`--remote` 只提交到本地同步仓库，下次 `push` 后其他设备才会删除。之后恢复会话时会一并撤销这条删除记录。
 
 Session maintenance 默认关闭。执行 `ccs session maintain --enable` 后，`list`、`projects`、`overview` 和交互界面等路径会惰性推进文件动作，不安装后台进程；`search`/`show` 只读取并展示现有维护状态。默认采用保守分类器，宁可漏判也不根据单一弱信号误伤：
 
@@ -722,6 +752,8 @@ ccs unlock-delete --off           # 提前关闭
 | `ccs session rename <id> <title>` | 重命名会话 |
 | `ccs session delete <id>` | 删除会话 |
 | `ccs session restore <id>` | 恢复本地回收或同步仓库中的会话 |
+| `ccs session ignore` | 选择搜索时默认跳过的项目 |
+| `ccs session clean` | 找出并回收空会话、临时会话和脚本调用 |
 | `ccs session maintain` | 开启、关闭、查看、预演或执行测试会话维护 |
 | `ccs session explain <id>` | 查看 lifecycle、score、reason codes 与下一次转换 |
 | `ccs session keep <id>` | 恢复并保护会话，避免自动维护 |
