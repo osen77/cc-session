@@ -209,3 +209,27 @@ fn sessions_excluded_by_local_filters_do_not_stop_sync() {
     assert!(!output.contains("alpha-1"), "{output}");
     laptop.ok(&["sync"]);
 }
+
+#[test]
+fn namesake_projects_do_not_stop_sync() {
+    let world = World::new();
+    let (main, laptop) = two(&world);
+    // A second project called alpha on this device only.
+    let twin = main.home.join(".claude/projects/-elsewhere-alpha");
+    fs::create_dir_all(&twin).unwrap();
+    fs::write(
+        twin.join("twin.jsonl"),
+        "{\"type\":\"user\",\"uuid\":\"t\",\"sessionId\":\"twin\",\"cwd\":\"/elsewhere/alpha\",\"timestamp\":\"2026-12-01T00:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"t\"}}\n",
+    )
+    .unwrap();
+    laptop.session("alpha", "from-laptop", &["new"]);
+    laptop.ok(&["sync"]);
+
+    // Two candidates and a cwd of another device: skipped and reported, not guessed.
+    let output = main.ok(&["sync"]);
+    assert!(output.contains("share the name): alpha"), "{output}");
+    assert!(!twin.join("from-laptop.jsonl").exists());
+    let files = world.remote_files();
+    assert!(files.contains("projects/alpha/twin.jsonl"), "{files:?}");
+    assert!(files.contains("projects/alpha/from-laptop.jsonl"));
+}

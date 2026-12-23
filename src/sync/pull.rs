@@ -171,7 +171,7 @@ fn clear_pending_suppression_after_outcome(
 }
 
 use super::discovery::{
-    claude_projects_dir, discover_sessions_as, warn_large_files, SessionDigest, SourceVersion,
+    claude_projects_dir, discover_sessions_as, pick_local_project, warn_large_files, SessionDigest, SourceVersion,
 };
 use super::memory::{Changed, MemoryVersions};
 use super::state::SyncState;
@@ -410,8 +410,8 @@ fn sync_auto_memory_from_remote(
         let local_project_dir = if use_project_name_only {
             projects_by_name
                 .get(&project_name)
-                .filter(|matches| matches.len() == 1)
-                .map(|matches| matches[0].clone())
+                .and_then(|matches| pick_local_project(matches, &project_name, None))
+                .cloned()
         } else {
             local_roots
                 .iter()
@@ -1299,8 +1299,10 @@ pub fn pull_history(
     let mut unchanged_count = 0;
     let mut skipped_no_local_match = 0;
     let mut skipped_existing_target = 0;
-    // Present locally, but left out by this device's own filters.
-    let mut filtered_out: HashMap<String, String> = HashMap::new();
+    let mut filtered_out = 0;
+    let mut ambiguous_projects = std::collections::BTreeSet::new();
+    // Left alone on purpose: protected in the repository, but not unfinished work.
+    let mut guarded_skips: HashMap<String, String> = HashMap::new();
     let conflicting: HashSet<&str> = detector
         .conflicts()
         .iter()
@@ -1317,82 +1319,59 @@ pub fn pull_history(
             continue;
         }
 
-        let relative_path_for_tracking = if filter.use_project_name_only {
-            // Extract project name and session filename from remote path.
-            let remote_relative = Path::new(&remote_session.file_path)
-                .strip_prefix(&remote_projects_dir)
-                .ok()
-                .unwrap_or_else(|| Path::new(&remote_session.file_path));
+        let remote_relative = Path::new(&remote_session.file_path)
+            .strip_prefix(&remote_projects_dir)
+            .context("remote session is outside the sync projects root")?;
+        let relative_path_for_tracking = if let Some(local) =
+            local_map.get(&remote_session.session_id)
+        {
+            // Already here: that is its place, whatever the project is called.
+            Path::new(&local.file_path)
+                .strip_prefix(&claude_dir)
+                .context("local session is outside Claude projects root")?
+                .to_path_buf()
+        } else if filter.use_project_name_only {
             let project_name = remote_relative
                 .components()
                 .next()
                 .and_then(|component| component.as_os_str().to_str())
                 .unwrap_or("unknown");
             validate_project_component(project_name)?;
-
-            let local_matches = projects_by_name
+            let matches = projects_by_name
                 .get(project_name)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let ambiguous = local_matches.len() > 1;
-            let local_project_dir = local_matches.first().filter(|_| !ambiguous);
-            let Some(local_project_dir) = local_project_dir else {
-                log::debug!(
-                    "No matching local project found for '{}', skipping",
-                    project_name
-                );
-                skipped_no_local_match += 1;
-                // A project this device does not have is a normal skip. Only an
-                // ambiguous target is unfinished work.
-                if ambiguous {
-                    incomplete_reasons.insert(
+            let project =
+                pick_local_project(matches, project_name, remote_session.cwd.as_deref());
+            let (Some(project), Some(filename)) = (project, remote_relative.file_name()) else {
+                if matches.is_empty() {
+                    skipped_no_local_match += 1;
+                } else {
+                    // Which of the namesakes it belongs to is a guess. Nothing here can
+                    // overwrite it, so the rest of the sync goes on.
+                    ambiguous_projects.insert(project_name.to_string());
+                    guarded_skips.insert(
                         remote_session.session_id.clone(),
                         "ambiguous local project".to_string(),
                     );
                 }
-                let identity = SessionIdentity {
-                    source: SessionSource::Claude,
-                    session_id: remote_session.session_id.clone(),
-                };
                 clear_pending_suppression_after_outcome(
                     maintenance_store.as_ref(),
                     &pending_suppression_clears,
-                    &identity,
+                    &SessionIdentity {
+                        source: SessionSource::Claude,
+                        session_id: remote_session.session_id.clone(),
+                    },
                     SuppressionApplyOutcome::SkippedNoLocalProject,
                 );
                 continue;
             };
-            let Some(filename) = remote_relative.file_name() else {
-                log::warn!(
-                    "Could not extract filename from remote path: {:?}",
-                    remote_relative
-                );
-                skipped_no_local_match += 1;
-                incomplete_reasons.insert(
-                    remote_session.session_id.clone(),
-                    "remote session path has no filename".to_string(),
-                );
-                let identity = SessionIdentity {
-                    source: SessionSource::Claude,
-                    session_id: remote_session.session_id.clone(),
-                };
-                clear_pending_suppression_after_outcome(
-                    maintenance_store.as_ref(),
-                    &pending_suppression_clears,
-                    &identity,
-                    SuppressionApplyOutcome::SkippedNoLocalProject,
-                );
-                continue;
-            };
-            let local_project_relative = local_project_dir
+            project
                 .strip_prefix(&claude_dir)
-                .context("matched local project is outside Claude projects root")?;
-            local_project_relative.join(filename)
+                .context("matched local project is outside Claude projects root")?
+                .join(filename)
         } else {
-            Path::new(&remote_session.file_path)
-                .strip_prefix(&remote_projects_dir)
-                .context("remote session is outside the sync projects root")?
-                .to_path_buf()
+            remote_relative.to_path_buf()
         };
         // Determine operation type based on local state
         let operation = if let Some(local) = local_map.get(&remote_session.session_id) {
@@ -1477,8 +1456,9 @@ pub fn pull_history(
                 Ok(AddedSessionWriteOutcome::SkippedExisting(_))
                     if !filter.should_include(&claude_dir.join(&relative_path_for_tracking)) =>
                 {
-                    // Working as configured. Its repository copy stays protected.
-                    filtered_out.insert(
+                    // Working as configured.
+                    filtered_out += 1;
+                    guarded_skips.insert(
                         remote_session.session_id.clone(),
                         "local copy is excluded by this device's filters".to_string(),
                     );
@@ -1620,7 +1600,7 @@ pub fn pull_history(
         Ok(Some((relative.clone(), digest)))
     };
     let mut protected_entries = Vec::new();
-    for (session_id, reason) in incomplete_reasons.iter().chain(&filtered_out) {
+    for (session_id, reason) in incomplete_reasons.iter().chain(&guarded_skips) {
         if let Some((remote_relative_path, remote_fingerprint)) = revision(session_id)? {
             protected_entries.push(PullGuardEntry {
                 session_id: session_id.clone(),
@@ -1687,11 +1667,18 @@ pub fn pull_history(
             skipped_no_local_match
         );
     }
-    if !filtered_out.is_empty() {
+    if filtered_out > 0 {
         println!(
             "  {} Skipped (excluded by local filters): {}",
             "•".dimmed(),
-            filtered_out.len()
+            filtered_out
+        );
+    }
+    if !ambiguous_projects.is_empty() {
+        println!(
+            "  {} Skipped (several local projects share the name): {}",
+            "!".yellow(),
+            ambiguous_projects.into_iter().collect::<Vec<_>>().join(", ")
         );
     }
     if skipped_existing_target > 0 {

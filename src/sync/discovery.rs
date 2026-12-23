@@ -77,6 +77,7 @@ pub(crate) struct SessionDigest {
     pub(crate) session_id: String,
     pub(crate) file_path: String,
     pub(crate) project_name: Option<String>,
+    pub(crate) cwd: Option<String>,
     pub(crate) message_count: usize,
     pub(crate) latest_timestamp: Option<String>,
     pub(crate) content_hash: String,
@@ -89,6 +90,7 @@ impl From<ConversationSession> for SessionDigest {
         Self {
             source: None,
             project_name: session.project_name().map(str::to_string),
+            cwd: session.cwd().map(str::to_string),
             message_count: session.message_count(),
             latest_timestamp: session.latest_timestamp(),
             content_hash: session.content_hash(),
@@ -445,6 +447,31 @@ pub(crate) fn local_projects_by_name(
     projects
 }
 
+/// Choose among the local directories of project `name` for a session started in `cwd`.
+///
+/// Several directories share a name when a project has worktrees or two projects end in
+/// the same path component. `None` means the choice is a guess.
+pub(crate) fn pick_local_project<'a>(
+    matches: &'a [PathBuf],
+    name: &str,
+    cwd: Option<&str>,
+) -> Option<&'a PathBuf> {
+    if let [only] = matches {
+        return Some(only);
+    }
+    let dir = |path: &&PathBuf| path.file_name().and_then(|name| name.to_str()).map(str::to_string);
+    let exact = cwd.map(encode_project_dir);
+    if let Some(found) = matches.iter().find(|path| exact.is_some() && dir(path) == exact) {
+        return Some(found);
+    }
+    // The project's own directory rather than one that only held a session of it.
+    let suffix = format!("-{}", encode_project_dir(name));
+    let mut own = matches
+        .iter()
+        .filter(|path| dir(path).is_some_and(|dir| dir.ends_with(&suffix)));
+    own.next().filter(|_| own.next().is_none())
+}
+
 /// The directory name Claude Code uses for sessions started in `cwd`.
 pub(crate) fn encode_project_dir(cwd: &str) -> String {
     cwd.chars()
@@ -617,6 +644,25 @@ pub fn list_memory_files(memory_dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_named_projects_are_told_apart_by_cwd_then_by_directory() {
+        let dirs = |names: &[&str]| -> Vec<PathBuf> {
+            names.iter().map(|name| Path::new("/p").join(name)).collect()
+        };
+        let worktrees = dirs(&["-w-app-wt-one", "-w-app", "-w-app-wt-two"]);
+        let pick = |matches: &[PathBuf], cwd: Option<&str>| {
+            pick_local_project(matches, "app", cwd).cloned()
+        };
+        assert_eq!(pick(&worktrees, Some("/w/app-wt-two")), Some("/p/-w-app-wt-two".into()));
+        assert_eq!(pick(&worktrees, Some("/other/device/app")), Some("/p/-w-app".into()));
+        assert_eq!(pick(&worktrees, None), Some("/p/-w-app".into()));
+
+        let namesakes = dirs(&["-a-app", "-b-app"]);
+        assert_eq!(pick(&namesakes, Some("/b/app")), Some("/p/-b-app".into()));
+        assert_eq!(pick(&namesakes, Some("/c/app")), None);
+        assert_eq!(pick(&[], Some("/c/app")), None);
+    }
 
     fn projects_by_name(projects_dir: &Path) -> HashMap<String, Vec<PathBuf>> {
         crate::project_roots::enumerate(projects_dir, &[])

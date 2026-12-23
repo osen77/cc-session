@@ -65,7 +65,7 @@ pub use crate::session_model::{
     SourceCapabilities,
 };
 use crate::sync::discovery::{
-    claude_projects_dir, discover_sessions, encode_project_dir, extract_project_name,
+    claude_projects_dir, discover_sessions, encode_project_dir, extract_project_name, pick_local_project,
 };
 use crate::sync::tombstone::{DeleteReason, DeletionRecord, TombstoneRegistry};
 use crate::sync::SyncState;
@@ -5997,12 +5997,11 @@ impl MissingSession {
         let project = source.parent().context("session has no project")?;
         let name = session.project_name().unwrap_or("unknown");
         let local_project = if filter.use_project_name_only {
-            let known = project
-                .to_str()
-                .and_then(|project| projects_by_name.get(project))
-                .filter(|matches| matches.len() == 1);
+            let known = project.to_str().and_then(|project| {
+                pick_local_project(projects_by_name.get(project)?, project, session.cwd())
+            });
             match (known, session.cwd()) {
-                (Some(matches), _) => matches[0].strip_prefix(claude_dir)?.to_path_buf(),
+                (Some(known), _) => known.strip_prefix(claude_dir)?.to_path_buf(),
                 // Where Claude Code looks for it once the project is opened here.
                 (None, Some(cwd)) => encode_project_dir(cwd).into(),
                 (None, None) => project.to_path_buf(),
