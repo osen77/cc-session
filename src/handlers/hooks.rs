@@ -2057,9 +2057,12 @@ python python claude-daemon.py
     }
 
     #[test]
+    #[serial]
     fn session_start_lock_allows_only_one_concurrent_pull() {
         use std::sync::{Arc, Barrier};
         let dir = tempfile::tempdir().unwrap();
+        // The gate reads the hooks-disabled marker from the config directory.
+        let _config = EnvGuard::set(dir.path());
         let lock_path = dir.path().join("last-session-pull.lock");
         let stamp_path = dir.path().join("last-session-pull");
         let barrier = Arc::new(Barrier::new(3));
@@ -2096,8 +2099,11 @@ python python claude-daemon.py
         assert_eq!(outcomes.iter().filter(|ran| **ran).count(), 1);
     }
     #[test]
+    #[serial]
     fn failed_session_start_pull_does_not_write_cooldown_stamp() {
         let dir = tempfile::tempdir().unwrap();
+        // The gate reads the hooks-disabled marker from the config directory.
+        let _config = EnvGuard::set(dir.path());
         let lock_path = dir.path().join("last-session-pull.lock");
         let stamp_path = dir.path().join("last-session-pull");
         let failed = run_session_start_gate(
