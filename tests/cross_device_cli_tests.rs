@@ -232,4 +232,10 @@ fn namesake_projects_do_not_stop_sync() {
     let files = world.remote_files();
     assert!(files.contains("projects/alpha/twin.jsonl"), "{files:?}");
     assert!(files.contains("projects/alpha/from-laptop.jsonl"));
+
+    // Not here, yet not deleted here either: even a forced prune keeps it.
+    main.ok(&["push", "--prune"]);
+    assert!(world
+        .remote_files()
+        .contains("projects/alpha/from-laptop.jsonl"));
 }
