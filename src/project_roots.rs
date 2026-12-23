@@ -482,7 +482,7 @@ fn validate_mapping(
         current.push(component.as_os_str());
         ensure_device(&current, volume.device_id)?;
     }
-    // Recheck the link after probing (which can involve a bounded subprocess).
+    // Recheck the link after probing (which makes several system calls).
     if fs::read_link(&logical_root)? != mapping.target {
         bail!("registered project symlink changed during volume validation");
     }
@@ -522,151 +522,189 @@ fn system_volume_probe(_: &Path) -> Result<VolumeIdentity> {
     bail!("project root mappings require macOS mounted-volume verification")
 }
 
+/// Verify the volume holding `path` from the kernel's own view of the mount.
+///
+/// Every call observes the volume again. Nothing is cached, and stat results are
+/// only accepted together with the mount table entry and the APFS volume UUID.
 #[cfg(target_os = "macos")]
 fn system_volume_probe(path: &Path) -> Result<VolumeIdentity> {
-    use std::os::unix::fs::MetadataExt;
-    use std::process::Command;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let started = std::time::Instant::now();
     strict_absolute_directory(path)?;
     let expected_device = fs::metadata(path)?.dev();
     let mut mount_point = path.to_path_buf();
     loop {
-        let parent = mount_point.parent().ok_or_else(|| anyhow!("no non-root mount boundary for mapped directory"))?;
-        if fs::metadata(parent)?.dev() != expected_device { break; }
+        let parent = mount_point
+            .parent()
+            .ok_or_else(|| anyhow!("no non-root mount boundary for mapped directory"))?;
+        if fs::metadata(parent)?.dev() != expected_device {
+            break;
+        }
         mount_point = parent.to_path_buf();
     }
-    let mut diskutil = Command::new("/usr/sbin/diskutil");
-    diskutil.args(["info", "-plist"]).arg(&mount_point);
-    crate::sync::push_diagnostics::diskutil();
-    let plist = bounded_output(diskutil, None)?;
-    // Apple's parser handles XML escaping and plist types; no ad-hoc XML parsing.
-    let mut plutil = Command::new("/usr/bin/plutil");
-    plutil.args(["-convert", "json", "-o", "-", "--", "-"]);
-    let json = bounded_output(plutil, Some(plist))?;
-    let info: serde_json::Value =
-        serde_json::from_slice(&json).context("invalid diskutil plist")?;
-    let text = |key: &str| -> Result<&str> {
-        info.get(key)
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| anyhow!("diskutil omitted {key}"))
-    };
-    validate_diskutil_mount(&info, &mount_point)?;
+    let mounted_fs = mounted_filesystem(&mount_point)?;
+    validate_mounted_filesystem(&mounted_fs, &mount_point)?;
+    let volume_uuid = mounted_volume_uuid(&mount_point, expected_device)?;
     strict_absolute_directory(&mount_point)?;
     if !path.starts_with(&mount_point) || mount_point.parent().is_none() {
-        bail!("diskutil did not identify an external mounted filesystem");
+        bail!("mapped directory is not on an external mounted filesystem");
     }
-    let device_node = PathBuf::from(text("DeviceNode")?);
-    if device_node.parent() != Some(Path::new("/dev")) {
-        bail!("diskutil returned an invalid device node");
-    }
-    let device = fs::symlink_metadata(&device_node)?;
-    use std::os::unix::fs::FileTypeExt;
+    let device = fs::symlink_metadata(&mounted_fs.device_node)?;
     if !device.file_type().is_block_device() {
         bail!("volume device is not a block device");
     }
     let mounted = fs::metadata(&mount_point)?;
-    if mounted.dev() != expected_device { bail!("mapped device changed during volume verification"); }
+    if mounted.dev() != expected_device {
+        bail!("mapped device changed during volume verification");
+    }
     let mut component_path = mount_point.clone();
     for component in path.strip_prefix(&mount_point)?.components() {
         component_path.push(component.as_os_str());
         ensure_device(&component_path, expected_device)?;
     }
     if device.rdev() != mounted.dev() {
-        bail!("diskutil device and mounted filesystem differ");
+        bail!("volume device and mounted filesystem differ");
     }
     let parent = fs::metadata(mount_point.parent().unwrap())?;
     if parent.dev() == mounted.dev() {
         bail!("reported mount point is not a filesystem boundary");
     }
+    crate::sync::push_diagnostics::volume_check(started.elapsed());
     Ok(VolumeIdentity {
         mount_point,
-        volume_uuid: text("VolumeUUID")?.to_owned(),
+        volume_uuid: format!("{volume_uuid:X}"),
         device_id: mounted.dev(),
     })
 }
 
+/// The mount table entry reported by statfs(2).
 #[cfg(target_os = "macos")]
-fn validate_diskutil_mount(info: &serde_json::Value, mount: &Path) -> Result<()> {
-    if info.get("Mounted").is_some_and(|value| value.as_bool() != Some(true)) {
-        bail!("diskutil reports volume is not mounted");
+#[derive(Debug, Clone)]
+struct MountedFilesystem {
+    mount_point: PathBuf,
+    filesystem_type: String,
+    read_only: bool,
+    device_node: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+fn c_path(path: &Path) -> Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).context("path contains a NUL byte")
+}
+
+#[cfg(target_os = "macos")]
+fn mounted_filesystem(path: &Path) -> Result<MountedFilesystem> {
+    use std::os::unix::ffi::OsStringExt;
+    fn text(field: &[libc::c_char]) -> Result<std::ffi::OsString> {
+        // A field without a terminator was truncated and cannot be trusted.
+        let end = field
+            .iter()
+            .position(|&c| c == 0)
+            .context("statfs returned an unterminated string")?;
+        Ok(std::ffi::OsString::from_vec(
+            field[..end].iter().map(|&c| c as u8).collect(),
+        ))
     }
-    if info.get("MountPoint").and_then(|value| value.as_str()).map(Path::new) != Some(mount) {
-        bail!("diskutil mount point differs from observed device boundary");
+    let c_path = c_path(path)?;
+    let mut raw = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `c_path` is NUL-terminated and outlives the call, and `raw` is a
+    // writable, correctly sized and aligned `struct statfs`.
+    if unsafe { libc::statfs(c_path.as_ptr(), raw.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("statfs failed for mapped volume");
     }
-    if info.get("FilesystemType").and_then(|value| value.as_str()).is_none_or(|kind| !kind.eq_ignore_ascii_case("apfs")) {
+    // SAFETY: `raw` was zeroed, every field is an integer or integer array (so
+    // all bit patterns are valid), and statfs reported success.
+    let raw = unsafe { raw.assume_init() };
+    Ok(MountedFilesystem {
+        mount_point: text(&raw.f_mntonname)?.into(),
+        filesystem_type: text(&raw.f_fstypename)?.to_string_lossy().into_owned(),
+        read_only: raw.f_flags & libc::MNT_RDONLY as u32 != 0,
+        device_node: text(&raw.f_mntfromname)?.into(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn validate_mounted_filesystem(info: &MountedFilesystem, mount: &Path) -> Result<()> {
+    if info.mount_point != mount {
+        bail!("mount table entry differs from observed device boundary");
+    }
+    if !info.filesystem_type.eq_ignore_ascii_case("apfs") {
         bail!("mapped volume must be APFS");
     }
-    for key in ["Writable", "WritableVolume", "WritableMedia"] {
-        if info.get(key).is_some_and(|value| value.as_bool() != Some(true)) {
-            bail!("mapped volume is not writable");
-        }
+    if info.read_only {
+        bail!("mapped volume is not writable");
     }
-    let uuid = info.get("VolumeUUID").and_then(|value| value.as_str()).ok_or_else(|| anyhow!("diskutil omitted VolumeUUID"))?;
-    if uuid::Uuid::parse_str(uuid)?.is_nil() { bail!("nil volume UUID"); }
+    if info.device_node.parent() != Some(Path::new("/dev")) {
+        bail!("mounted volume has an invalid device node");
+    }
     Ok(())
 }
 
-/// Both process duration and output are bounded; commands are fixed system tools.
+/// getattrlist(2) result for `ATTR_CMN_DEVID` + `ATTR_VOL_UUID`.
+///
+/// The kernel writes a 4-byte total length, then the attributes in mask order
+/// (common before volume), each aligned to 4 bytes. `ATTR_VOL_INFO` must be
+/// requested but produces no data. All fields have an alignment of at most 4, so
+/// `repr(C)` adds no padding and matches that layout exactly.
 #[cfg(target_os = "macos")]
-fn bounded_output(mut command: std::process::Command, input: Option<Vec<u8>>) -> Result<Vec<u8>> {
-    use std::io::{Read, Write};
-    use std::process::Stdio;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-    const LIMIT: usize = 128 * 1024;
-    command
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = command
-        .spawn()
-        .context("failed to start volume verification tool")?;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().unwrap();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&input);
-        });
+#[repr(C)]
+#[derive(Default)]
+struct VolumeUuidBuffer {
+    length: u32,
+    device: libc::dev_t,
+    uuid: [u8; 16],
+}
+
+#[cfg(target_os = "macos")]
+const _: () = assert!(std::mem::size_of::<VolumeUuidBuffer>() == 24);
+
+/// Read the volume UUID, tied to the device it was read from so that a remount
+/// between system calls cannot pair one volume's UUID with another's mount.
+#[cfg(target_os = "macos")]
+fn mounted_volume_uuid(mount: &Path, expected_device: u64) -> Result<uuid::Uuid> {
+    let c_path = c_path(mount)?;
+    let mut request = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_DEVID,
+        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut buffer = VolumeUuidBuffer::default();
+    // SAFETY: `c_path` is NUL-terminated, `request` is an initialized attrlist,
+    // and `buffer` is writable for exactly the size passed, so the kernel cannot
+    // write past it. All pointers outlive the call.
+    let status = unsafe {
+        libc::getattrlist(
+            c_path.as_ptr(),
+            (&mut request as *mut libc::attrlist).cast(),
+            (&mut buffer as *mut VolumeUuidBuffer).cast(),
+            std::mem::size_of::<VolumeUuidBuffer>(),
+            libc::FSOPT_NOFOLLOW | libc::FSOPT_REPORT_FULLSIZE,
+        )
+    };
+    if status != 0 {
+        return Err(std::io::Error::last_os_error()).context("failed to read volume UUID");
     }
-    let stdout = child.stdout.take().unwrap();
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout
-            .take((LIMIT + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = sender.send(result);
-    });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let result = (|| -> Result<Vec<u8>> {
-        let bytes = receiver
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .context("volume verification timed out")??;
-        if bytes.len() > LIMIT {
-            bail!("volume verification output exceeds limit");
-        }
-        loop {
-            if let Some(status) = child.try_wait()? {
-                if !status.success() {
-                    bail!("volume verification tool failed: {status}");
-                }
-                return Ok(bytes);
-            }
-            if Instant::now() >= deadline {
-                bail!("volume verification timed out");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    })();
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+    validate_volume_uuid(&buffer, expected_device)
+}
+
+#[cfg(target_os = "macos")]
+fn validate_volume_uuid(buffer: &VolumeUuidBuffer, expected_device: u64) -> Result<uuid::Uuid> {
+    if buffer.length as usize != std::mem::size_of::<VolumeUuidBuffer>() {
+        bail!("volume UUID result has an unexpected length");
     }
-    result
+    if buffer.device as u64 != expected_device {
+        bail!("volume UUID was read from a different device");
+    }
+    let uuid = uuid::Uuid::from_bytes(buffer.uuid);
+    if uuid.is_nil() {
+        bail!("nil volume UUID");
+    }
+    Ok(uuid)
 }
 
 #[cfg(all(test, unix))]
@@ -675,19 +713,201 @@ mod tests {
     use std::os::unix::fs::symlink;
     #[cfg(target_os = "macos")]
     #[test]
-    fn captured_diskutil_without_mounted_requires_matching_apfs_identity() {
-
-        let mut command = std::process::Command::new("/usr/bin/plutil");
-        command.args(["-convert", "json", "-o", "-", "--", "-"]);
-        let json = bounded_output(command, Some(include_bytes!("../tests/fixtures/data-volume-diskutil.plist").to_vec())).unwrap();
-        let info: serde_json::Value = serde_json::from_slice(&json).unwrap();
-        assert!(info.get("Mounted").is_none());
-        validate_diskutil_mount(&info, Path::new("/Volumes/Data")).unwrap();
-        for (key, value) in [("Mounted", serde_json::json!(false)), ("FilesystemType", serde_json::json!("exfat")), ("MountPoint", serde_json::json!("/Volumes/Other")), ("WritableVolume", serde_json::json!(false)), ("VolumeUUID", serde_json::json!("bad"))] {
-            let mut invalid = info.clone(); invalid[key] = value;
-            assert!(validate_diskutil_mount(&invalid, Path::new("/Volumes/Data")).is_err());
+    fn mounted_filesystem_requires_matching_writable_apfs_mount() {
+        // Values captured from a real external APFS volume.
+        let valid = MountedFilesystem {
+            mount_point: "/Volumes/Data".into(),
+            filesystem_type: "apfs".into(),
+            read_only: false,
+            device_node: "/dev/disk5s1".into(),
+        };
+        let mount = Path::new("/Volumes/Data");
+        validate_mounted_filesystem(&valid, mount).unwrap();
+        for (case, invalid) in [
+            (
+                "mount",
+                MountedFilesystem {
+                    mount_point: "/Volumes/Other".into(),
+                    ..valid.clone()
+                },
+            ),
+            (
+                "type",
+                MountedFilesystem {
+                    filesystem_type: "exfat".into(),
+                    ..valid.clone()
+                },
+            ),
+            (
+                "read-only",
+                MountedFilesystem {
+                    read_only: true,
+                    ..valid.clone()
+                },
+            ),
+            (
+                "network",
+                MountedFilesystem {
+                    device_node: "//user@host/share".into(),
+                    ..valid.clone()
+                },
+            ),
+            (
+                "snapshot",
+                MountedFilesystem {
+                    device_node: "com.apple.snap@/dev/disk5s1".into(),
+                    ..valid.clone()
+                },
+            ),
+            (
+                "no device",
+                MountedFilesystem {
+                    device_node: "".into(),
+                    ..valid.clone()
+                },
+            ),
+        ] {
+            assert!(
+                validate_mounted_filesystem(&invalid, mount).is_err(),
+                "{case}"
+            );
         }
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn volume_uuid_result_requires_full_length_same_device_and_non_nil() {
+        let buffer = |length, device, uuid| VolumeUuidBuffer {
+            length,
+            device,
+            uuid,
+        };
+        assert!(validate_volume_uuid(&buffer(24, 7, [1; 16]), 7).is_ok());
+        assert!(validate_volume_uuid(&buffer(8, 7, [1; 16]), 7).is_err());
+        assert!(validate_volume_uuid(&buffer(28, 7, [1; 16]), 7).is_err());
+        assert!(validate_volume_uuid(&buffer(24, 8, [1; 16]), 7).is_err());
+        assert!(validate_volume_uuid(&buffer(24, 7, [0; 16]), 7).is_err());
+    }
+
+    /// The writable APFS mount outside the boot device that every Mac has.
+    /// Tests only read its metadata.
+    #[cfg(target_os = "macos")]
+    const REAL_MOUNT: &str = "/System/Volumes/Preboot";
+
+    #[cfg(target_os = "macos")]
+    fn diskutil_volume_uuid(mount: &Path) -> String {
+        let plist = std::process::Command::new("/usr/sbin/diskutil")
+            .args(["info", "-plist"])
+            .arg(mount)
+            .output()
+            .unwrap()
+            .stdout;
+        let text = String::from_utf8(plist).unwrap();
+        let value = text.split("<key>VolumeUUID</key>").nth(1).unwrap();
+        value
+            .split("<string>")
+            .nth(1)
+            .unwrap()
+            .split('<')
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_probe_matches_diskutil_and_rejects_wrong_uuid_and_links() {
+        let mount = Path::new(REAL_MOUNT);
+        let identity = system_volume_probe(mount).unwrap();
+        assert_eq!(identity.mount_point, mount);
+        assert_eq!(identity.volume_uuid, diskutil_volume_uuid(mount));
+        assert_eq!(
+            identity.device_id,
+            device_id(&fs::metadata(mount).unwrap()).unwrap()
+        );
+
+        // Drive a real mapping through the real probe.
+        let target = fs::read_dir(mount)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| {
+                entry.file_type().unwrap().is_dir()
+                    && !entry.file_name().to_string_lossy().starts_with('.')
+            })
+            .unwrap()
+            .path();
+        let project_dir = target.file_name().unwrap().to_str().unwrap().to_owned();
+        let temp = tempfile::tempdir().unwrap();
+        let projects = temp.path().canonicalize().unwrap();
+        symlink(&target, projects.join(&project_dir)).unwrap();
+        let mapping = ProjectRootMapping {
+            project_dir,
+            target: target.clone(),
+            trusted_root: mount.into(),
+            volume_uuid: identity.volume_uuid,
+        };
+        validate_mapping(&projects, &mapping, &system_volume_probe).unwrap();
+        let wrong = ProjectRootMapping {
+            volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C7".into(),
+            ..mapping
+        };
+        let error = validate_mapping(&projects, &wrong, &system_volume_probe).unwrap_err();
+        assert!(
+            error.to_string().contains("UUID does not match"),
+            "{error:#}"
+        );
+
+        let alias = projects.join("alias");
+        symlink(mount, &alias).unwrap();
+        assert!(system_volume_probe(&alias).is_err());
+        assert!(system_volume_probe(&alias.join(target.file_name().unwrap())).is_err());
+        assert!(system_volume_probe(&mount.join("ccs-missing")).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_probe_rejects_boot_volume_and_non_mount_points() {
+        // The sealed system volume and its data volume share one device up to `/`.
+        for path in ["/", "/System/Library", "/Users", "/System/Volumes/Data"] {
+            let error = system_volume_probe(Path::new(path)).unwrap_err();
+            assert!(
+                error.to_string().contains("no non-root mount boundary"),
+                "{path}: {error:#}"
+            );
+        }
+        // An ordinary directory reports the enclosing mount, not itself.
+        let temp = tempfile::tempdir().unwrap();
+        let info = mounted_filesystem(temp.path()).unwrap();
+        let error = validate_mounted_filesystem(&info, temp.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("observed device boundary"),
+            "{error:#}"
+        );
+        // A UUID read from a device other than the observed one is refused.
+        assert!(mounted_volume_uuid(Path::new(REAL_MOUNT), 0).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "prints timings; set CCS_PROBE_BENCH to a directory on an external volume"]
+    fn probe_benchmark() {
+        let path = PathBuf::from(std::env::var_os("CCS_PROBE_BENCH").unwrap());
+        let mut micros: Vec<_> = (0..1001)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                system_volume_probe(&path).unwrap();
+                started.elapsed().as_nanos() as f64 / 1000.0
+            })
+            .collect();
+        micros.sort_by(f64::total_cmp);
+        println!(
+            "{:?} median_us={:.1} p99_us={:.1}",
+            system_volume_probe(&path).unwrap(),
+            micros[500],
+            micros[990]
+        );
+    }
+
     #[test]
     fn session_root_rejects_internal_links_and_traversal_suffixes() {
         let f = Fixture::new();
