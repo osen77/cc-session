@@ -216,14 +216,16 @@ mod tests {
     #[serial]
     fn external_root_status_is_readable_and_fail_closed_without_state_changes() {
         let temp = tempdir().unwrap();
-        let home = temp.path().join("home");
-        let config_dir = temp.path().join("config");
+        // macOS temp dirs live behind the /var symlink, which root validation rejects.
+        let base = temp.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let config_dir = base.join("config");
         let logical = home.join(".claude/projects");
-        let mount = temp.path().join("volume");
+        let mount = base.join("volume");
         let trusted = mount.join("Claude");
         let target = trusted.join("projects");
         let project = target.join("project");
-        let repo_path = temp.path().join("repo");
+        let repo_path = base.join("repo");
         fs::create_dir_all(logical.parent().unwrap()).unwrap();
         fs::create_dir_all(project.join("memory")).unwrap();
         fs::create_dir_all(&config_dir).unwrap();

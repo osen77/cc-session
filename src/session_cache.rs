@@ -688,7 +688,15 @@ pub(crate) fn merge_scan_with_report(
     let mut report = CacheMergeReport::default();
     let mut cache = match load_unlocked_with_kind(config_dir) {
         CacheLoadKind::Missing => SessionIndexCache::empty(),
-        CacheLoadKind::Loaded(cache) => cache,
+        CacheLoadKind::Loaded(cache) => {
+            if delta.upserts.is_empty()
+                && delta.removals.is_empty()
+                && every_entry_was_seen(&cache, retention)
+            {
+                return Ok(report);
+            }
+            cache
+        }
         CacheLoadKind::Invalid => {
             if all_known_sources_completed(retention) {
                 SessionIndexCache::empty()
@@ -763,6 +771,18 @@ pub(crate) fn merge_scan_with_report(
 
     persist_json_atomic(&cache_path(config_dir), &cache)?;
     Ok(report)
+}
+
+/// Whether a completed scan saw every cached key, so a merge without upserts or
+/// removals has nothing to add, prune or re-key and the file can stay as it is.
+fn every_entry_was_seen(cache: &SessionIndexCache, retention: &CacheRetention) -> bool {
+    cache.entries.iter().all(|(key, entry)| {
+        retention.completed_sources.contains(&entry.source)
+            && retention
+                .seen_by_source
+                .get(&entry.source)
+                .is_some_and(|seen| seen.contains(key))
+    })
 }
 
 fn report_revalidation_issue(report: &mut CacheMergeReport, key: &str, error: anyhow::Error) {
@@ -1322,6 +1342,26 @@ mod tests {
         assert!(!error.to_string().is_empty());
         assert!(target.is_dir());
         assert_eq!(std::fs::read(&marker).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn merge_leaves_the_file_alone_when_nothing_changed() {
+        let dir = TempDir::new().unwrap();
+        let cache = test_cache_with_sources(&["claude-a"]);
+        // Pretty printing marks the original bytes: any rewrite produces compact JSON.
+        let original = serde_json::to_vec_pretty(&cache).unwrap();
+        std::fs::write(cache_path(dir.path()), &original).unwrap();
+        let merge = |seen: &[&str]| {
+            let retention = retention_with_seen_and_completed("claude", seen, true);
+            merge_scan_with_report(dir.path(), &CacheDelta::default(), &retention).unwrap();
+            std::fs::read(cache_path(dir.path())).unwrap()
+        };
+
+        assert_eq!(merge(&["claude-a"]), original);
+
+        // The key was not seen and its file does not exist, so it must be pruned.
+        assert_ne!(merge(&[]), original);
+        assert!(SessionIndexCache::load(dir.path()).entries.is_empty());
     }
 
     #[test]
