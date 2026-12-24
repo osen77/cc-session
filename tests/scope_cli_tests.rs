@@ -251,7 +251,12 @@ fn names_differing_only_in_case_share_one_directory_safely() {
 
     laptop.ok(&["push"]);
 
-    assert!(laptop.repo.join("projects/Alpha/Alpha-1.jsonl").exists());
+    // Only where both names mean one directory must the existing sessions be checked out.
+    let one_directory = laptop.repo.join("PROJECTS").exists();
+    assert_eq!(
+        laptop.repo.join("projects/Alpha/Alpha-1.jsonl").exists(),
+        one_directory
+    );
     assert_eq!(world.remote_file("projects/Alpha/Alpha-1.jsonl"), before);
 }
 
