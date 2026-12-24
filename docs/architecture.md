@@ -115,6 +115,11 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 判断“仓库里有没有”用 `scope::repo_projects`（读 git tree），不能看工作区。部分克隆的 `git pull` 带 `--no-stat`，否则 diffstat 会把圈外变更的内容也下载下来。
 - 后端不支持时 `Scm::sparse()` 返回 `None`，used 模式直接报错。
 
+### 会话指纹复用 (`session_cache.rs`, `recent_fingerprints.rs`)
+- 24 小时外的文件：索引里的长度 + 秒级 mtime 一致即复用指纹。
+- 24 小时内的文件：`{config_dir}/recent-fingerprints.json` 记录 inode、长度、纳秒级 mtime 和 ctime，全部一致才复用。程序无法回拨 ctime，所以同长度改写并恢复 mtime 也能识别。3 秒内刚变过的不记录；Windows 没有 ctime，照旧每次重读。
+- 回收、清理等改动文件的动作仍在执行时重新计算指纹。
+
 ### 9. 同步比较与拉取 (`sync/{discovery,pull,push,memory}.rs`)
 - push 和 pull 都只在内存里留 `SessionDigest`（ID、内容哈希、时间、条数、`cwd`），冲突、新增和写入时才重读全文。保留全文会让真实历史占到 10GB 以上。`SourceVersion`（长度 + mtime，解析前取）相同即视为没变，不再解析第二遍；有损坏行的文件不设此标记，照旧完整复核。
 - `subagents/`、`agent-*.jsonl` 与父会话共用 `sessionId`，不参与发现，也不同步。

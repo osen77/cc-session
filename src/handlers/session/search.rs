@@ -713,7 +713,9 @@ pub(super) fn build_search_fallback(
         .filter(|s| project.is_none_or(|p| s.project_name == p))
         .filter(|s| current_session_id.is_none_or(|id| s.session_id != id))
         .collect();
-    candidates.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    candidates.sort_by(|a, b| {
+        (&b.last_activity, &a.session_id).cmp(&(&a.last_activity, &b.session_id))
+    });
     candidates
         .into_iter()
         .take(FALLBACK_RECENT_SESSIONS)

@@ -43,6 +43,7 @@ use crate::session_cache::{
     CacheFileState, CacheRemoval, CacheRetention, CacheUpsert, CachedEntry, FileFingerprint,
     SessionIndexCache,
 };
+use crate::recent_fingerprints::RecentFingerprints;
 use crate::session_diagnostics::{
     error_kind_from_error, legacy_io_warning, legacy_io_warning_from_error, ScanDiagnostics,
     ScanWarningCategory, ScanWarningErrorKind,
@@ -305,7 +306,9 @@ pub fn scan_all_projects() -> Result<Vec<ProjectSummary>> {
     }
 
     // Sort by last activity (most recent first)
-    projects.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    projects.sort_by(|a, b| {
+        (&b.last_activity, &a.name).cmp(&(&a.last_activity, &b.name))
+    });
 
     Ok(projects)
 }
@@ -480,7 +483,9 @@ pub fn scan_project_sessions_with_filtered(
         .collect();
 
     // Sort by last activity (most recent first)
-    valid_summaries.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    valid_summaries.sort_by(|a, b| {
+        (&b.last_activity, &a.session_id).cmp(&(&a.last_activity, &b.session_id))
+    });
 
     let filtered_count = total_count - valid_summaries.len();
     Ok((valid_summaries, filtered_count))
@@ -940,7 +945,9 @@ fn scan_all_session_summaries_with_roots_mode(
         }
     }
 
-    summaries.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    summaries.sort_by(|a, b| {
+        (&b.last_activity, &a.session_id).cmp(&(&a.last_activity, &b.session_id))
+    });
     let maintenance_report = if source.uses_index_cache() {
         maintenance_visibility_for_scan(
             &summaries,
@@ -1020,35 +1027,62 @@ type FingerprintPrefetch = HashMap<PathBuf, PrefetchedFingerprint>;
 
 /// Hash recently modified session files in parallel.
 ///
-/// Files inside the trust window must be re-read on every scan, and doing that one at
-/// a time dominated scan latency. State is captured before hashing; the scan only uses
+/// Files inside the trust window are re-read unless [`RecentFingerprints`] proves them
+/// unchanged; doing that one at a time dominated scan latency. State is captured before hashing; the scan only uses
 /// a result whose size and mtime still match, and re-reads the file otherwise. Errors
 /// are dropped here so the serial scan hits and reports them itself.
 fn prefetch_recent_fingerprints<'a>(paths: impl Iterator<Item = &'a Path>) -> FingerprintPrefetch {
     use rayon::prelude::*;
     let cutoff = fingerprint_trust_cutoff_secs();
-    let recent: Vec<(&Path, u64, std::time::SystemTime)> = paths
+    let config_dir = ConfigManager::config_dir().ok();
+    let known = config_dir
+        .as_deref()
+        .map(RecentFingerprints::load)
+        .unwrap_or_default();
+    let recent: Vec<(&Path, fs::Metadata, std::time::SystemTime)> = paths
         .filter(|path| path.extension().and_then(|s| s.to_str()) == Some("jsonl"))
         .filter_map(|path| {
             let metadata = fs::symlink_metadata(path).ok()?;
             let modified = metadata.modified().ok()?;
             let mtime_secs = cache_mtime_from_modified(Ok(modified))?;
             (metadata.file_type().is_file() && mtime_secs >= cutoff)
-                .then_some((path, metadata.len(), modified))
+                .then_some((path, metadata, modified))
         })
         .collect();
-    recent
+    let measured: Vec<_> = recent
         .into_par_iter()
-        .filter_map(|(path, len, modified)| {
-            let fingerprint = fingerprint_file(path).ok()?;
-            Some((
+        .filter_map(|(path, metadata, modified)| {
+            let fingerprint = match known.get(path, &metadata) {
+                Some(digest) => FileFingerprint {
+                    digest: digest.to_string(),
+                    bytes: 0, // nothing was read
+                },
+                None => fingerprint_file(path).ok()?,
+            };
+            let after = fs::symlink_metadata(path).ok()?;
+            Some((path, metadata, after, modified, fingerprint))
+        })
+        .collect();
+
+    // Rebuilt from this scan, so files that left the window drop out.
+    let mut kept = RecentFingerprints::default();
+    for (path, before, after, _, fingerprint) in &measured {
+        kept.insert(path, before, after, &fingerprint.digest);
+    }
+    if let Some(config_dir) = config_dir.filter(|_| kept != known) {
+        kept.save(&config_dir);
+    }
+    measured
+        .into_iter()
+        .map(|(path, before, _, modified, fingerprint)| {
+            (
                 path.to_path_buf(),
                 PrefetchedFingerprint {
-                    len,
+                    len: before.len(),
                     modified,
                     fingerprint,
                 },
-            ))
+            )
         })
         .collect()
 }
@@ -2098,7 +2132,9 @@ fn build_projects_from_sessions(sessions: &[SessionSummary]) -> Vec<ProjectSumma
         })
         .collect();
 
-    projects.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    projects.sort_by(|a, b| {
+        (&b.last_activity, &a.name).cmp(&(&a.last_activity, &b.name))
+    });
     projects
 }
 
@@ -3713,7 +3749,9 @@ pub fn handle_session_projects(source: SessionSourceFilter, include_hidden: bool
         }
     }
 
-    projects.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    projects.sort_by(|a, b| {
+        (&b.last_activity, &a.name).cmp(&(&a.last_activity, &b.name))
+    });
 
     println!("{} ({} projects)", "Projects".cyan().bold(), projects.len());
     println!("{}", "-".repeat(60));
@@ -3983,7 +4021,9 @@ pub fn handle_session_overview(
     // Projects are independent and dominated by file reads; collect keeps their order.
     use rayon::prelude::*;
     let build_overview = |(project_name, mut project_sessions): (String, Vec<SessionSummary>)| {
-        project_sessions.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+        project_sessions.sort_by(|a, b| {
+        (&b.last_activity, &a.session_id).cmp(&(&a.last_activity, &b.session_id))
+    });
         let project_path = project_sessions
             .iter()
             .find(|s| s.source == "claude")

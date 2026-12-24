@@ -15,6 +15,7 @@ mod onboarding;
 mod parser;
 mod path_security;
 mod project_roots;
+mod recent_fingerprints;
 mod report;
 mod scm;
 mod session_cache;

@@ -131,6 +131,7 @@ pub mod parser;
 /// Generates detailed reports of sync conflicts in multiple formats (JSON, Markdown, console).
 /// Reports include information about diverged conversations, message counts, timestamps,
 /// and resolution strategies applied during the last sync operation.
+mod recent_fingerprints;
 pub mod report;
 
 /// Core synchronization logic for pushing and pulling conversation history.

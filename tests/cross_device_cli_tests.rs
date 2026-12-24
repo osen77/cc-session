@@ -287,3 +287,17 @@ fn namesake_projects_do_not_stop_sync() {
         .remote_files()
         .contains("projects/alpha/from-laptop.jsonl"));
 }
+
+#[test]
+fn sessions_active_at_the_same_moment_are_listed_in_a_fixed_order() {
+    let world = World::new();
+    let device = world.device("main");
+    device.write_config("");
+    let ids: Vec<String> = (0..12).map(|i| format!("same-{i:02}")).collect();
+    for id in ids.iter().rev() {
+        device.session("alpha", id, &[id]);
+    }
+    let output = device.ok(&["session", "list"]);
+    let positions: Vec<_> = ids.iter().map(|id| output.find(id).expect(id)).collect();
+    assert!(positions.is_sorted(), "{output}");
+}
