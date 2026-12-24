@@ -29,7 +29,7 @@ mod unchanged_files;
 mod undo;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use colored::Colorize;
 use std::path::PathBuf;
 
@@ -40,7 +40,8 @@ use handlers::*;
 use claude_code_sync::VerbosityLevel;
 
 // Re-export BINARY_NAME so child modules can access it via crate::BINARY_NAME
-pub use claude_code_sync::BINARY_NAME;
+// Shared with the library so both halves of the program see one language setting.
+pub use claude_code_sync::{i18n, tr, BINARY_NAME};
 
 #[derive(Parser)]
 #[command(name = "ccs")]
@@ -231,6 +232,10 @@ enum Commands {
         /// Skip session files larger than N MB (1-100, default: 10)
         #[arg(long, value_name = "N")]
         max_file_size_mb: Option<u64>,
+
+        /// Interface language: zh or en (default: zh)
+        #[arg(long, value_name = "LANG", value_parser = ["zh", "en"])]
+        language: Option<String>,
 
         /// Show current configuration
         #[arg(long)]
@@ -512,18 +517,24 @@ enum HistoryAction {
 
 #[derive(Subcommand)]
 enum ScheduleAction {
+    /// Set when to push
     Set {
+        /// Push once a day at this local time (HH:MM)
         #[arg(
             long,
             conflicts_with = "every_hours",
             required_unless_present = "every_hours"
         )]
         daily: Option<String>,
+        /// Push every N hours
         #[arg(long, conflicts_with = "daily", required_unless_present = "daily")]
         every_hours: Option<String>,
     },
+    /// Show the schedule and whether it is active
     Show,
+    /// Turn the scheduled push on
     Enable,
+    /// Turn the scheduled push off
     Disable,
 }
 
@@ -626,16 +637,28 @@ enum SessionAction {
     },
 
     /// Keep a session visible and protected from maintenance
-    Keep { session_id: String },
+    Keep {
+        /// Session ID
+        session_id: String,
+    },
 
     /// Remove the keep protection from a session
-    Unkeep { session_id: String },
+    Unkeep {
+        /// Session ID
+        session_id: String,
+    },
 
     /// Mark a session as an explicit test candidate
-    MarkTest { session_id: String },
+    MarkTest {
+        /// Session ID
+        session_id: String,
+    },
 
     /// Remove the explicit test marker from a session
-    UnmarkTest { session_id: String },
+    UnmarkTest {
+        /// Session ID
+        session_id: String,
+    },
 
     /// List all sessions (non-interactive output)
     List {
@@ -894,9 +917,36 @@ impl Drop for UpdateNotice {
     }
 }
 
+/// Like `Cli::parse`, with help pages and argument errors in the interface language.
+fn parse_cli() -> Cli {
+    use std::io::Write;
+
+    if !i18n::is_zh() {
+        return Cli::parse();
+    }
+    let parsed = i18n::help::localize(Cli::command())
+        .try_get_matches()
+        .and_then(|matches| Cli::from_arg_matches(&matches));
+    let error = match parsed {
+        Ok(cli) => return cli,
+        Err(error) => error,
+    };
+    let to_stderr = error.use_stderr();
+    let is_error = to_stderr
+        && error.kind() != clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
+    let text = i18n::help::localize_rendered(&error.render().ansi().to_string(), is_error);
+    // A closed pipe (`ccs --help | head`) is not worth reporting.
+    let _ = if to_stderr {
+        anstream::stderr().write_all(text.as_bytes())
+    } else {
+        anstream::stdout().write_all(text.as_bytes())
+    };
+    std::process::exit(error.exit_code());
+}
+
 fn main() -> Result<()> {
     // Parse CLI arguments before initializing logging so logger options are available.
-    let cli = Cli::parse();
+    let cli = parse_cli();
     if (matches!(
         cli.command.as_ref(),
         Some(
@@ -1195,6 +1245,7 @@ fn main() -> Result<()> {
             sync_subdirectory,
             use_project_name_only,
             max_file_size_mb,
+            language,
             show,
             interactive,
             wizard,
@@ -1210,6 +1261,7 @@ fn main() -> Result<()> {
                 || sync_subdirectory.is_some()
                 || use_project_name_only.is_some()
                 || max_file_size_mb.is_some()
+                || language.is_some()
                 || show
                 || interactive
                 || wizard;
@@ -1235,6 +1287,7 @@ fn main() -> Result<()> {
                     sync_subdirectory,
                     use_project_name_only,
                     max_file_size_mb,
+                    language,
                 )?;
             }
         }
@@ -1556,6 +1609,17 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_command_and_option_has_chinese_help() {
+        let missing = i18n::help::untranslated(&Cli::command());
+        assert!(
+            missing.is_empty(),
+            "add these to HELP_ZH in src/i18n/help.rs:\n{}",
+            missing.join("\n")
+        );
+        i18n::help::localize(Cli::command()).debug_assert();
+    }
 
     #[test]
     fn test_default_command_is_interactive_session() {

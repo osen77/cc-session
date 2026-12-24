@@ -213,6 +213,7 @@ name = "claude-code-sync"
 version = "0.6.3"
 dependencies = [
  "aho-corasick",
+ "anstream",
  "anyhow",
  "atty",
  "base64",

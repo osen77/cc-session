@@ -311,6 +311,11 @@ fn get_friendly_computer_name() -> Option<String> {
 /// Filter configuration for syncing Claude Code history
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilterConfig {
+    /// Interface language, `zh` or `en`. Local to this device. Kept as text so that an
+    /// unknown value cannot make the whole configuration unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+
     /// Exact local-only bindings for external Claude project storage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_roots: Vec<crate::project_roots::ProjectRootMapping>,
@@ -420,6 +425,7 @@ fn default_use_project_name_only() -> bool {
 impl Default for FilterConfig {
     fn default() -> Self {
         FilterConfig {
+            language: None,
             project_roots: Vec::new(),
             external_projects_root: None,
             exclude_older_than_days: None,
@@ -684,6 +690,7 @@ pub fn update_config(
     sync_subdirectory: Option<String>,
     use_project_name_only: Option<bool>,
     max_file_size_mb: Option<u64>,
+    language: Option<String>,
 ) -> Result<()> {
     if let Some(mb) = max_file_size_mb {
         if !MAX_FILE_SIZE_MB_RANGE.contains(&mb) {
@@ -705,6 +712,15 @@ pub fn update_config(
     } else {
         FilterConfig::default()
     };
+
+    if let Some(language) = language {
+        let Some(parsed) = crate::i18n::Language::parse(&language) else {
+            bail!("--language: zh | en");
+        };
+        config.language = Some(parsed.code().to_string());
+        crate::i18n::set(parsed);
+        println!("{}", crate::tr!("界面语言：中文", "Language: English").green());
+    }
 
     if let Some(days) = exclude_older_than {
         config.exclude_older_than_days = Some(days);

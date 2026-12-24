@@ -43,6 +43,9 @@ pub const BINARY_NAME: &str = "ccs";
 
 pub(crate) mod atomic_file;
 
+/// Interface language and translated texts.
+pub mod i18n;
+
 /// Platform-agnostic configuration directory management for claude-code-sync.
 ///
 /// Provides utilities for locating and managing configuration files and directories
