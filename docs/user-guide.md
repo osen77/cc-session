@@ -913,7 +913,7 @@ Set-Alias ccs ccs
 
 ### 先看哪里
 
-正常在终端运行 `ccs` 时，先查看 stderr；它会显示当前 console 日志级别下的记录。后台任务、自动同步或难以复现的问题，再查看平台日志文件：
+正常在终端运行 `ccs` 时，终端只显示警告和错误；加 `--debug` 可看到全部日志。后台任务、自动同步或难以复现的问题，再查看平台日志文件：
 
 - macOS：`~/Library/Application Support/claude-code-sync/claude-code-sync.log`
 - Linux：`~/.config/claude-code-sync/claude-code-sync.log`（设置 `XDG_CONFIG_HOME` 时位于 `$XDG_CONFIG_HOME/claude-code-sync/claude-code-sync.log`）

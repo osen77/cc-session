@@ -118,7 +118,7 @@ pub(crate) fn resolve_console_level(debug: bool, rust_log: Option<&str>) -> Leve
         .unwrap_or(if debug {
             LevelFilter::Debug
         } else {
-            LevelFilter::Info
+            LevelFilter::Warn
         })
 }
 
@@ -538,8 +538,8 @@ pub(crate) fn rotate_log_at(path: &Path, max_size: u64, backups: usize) -> Resul
 ///
 /// **Console logging** can be controlled via the `RUST_LOG` environment variable:
 /// - `RUST_LOG=error` - Only errors
-/// - `RUST_LOG=warn` - Warnings and errors
-/// - `RUST_LOG=info` - Info, warnings, and errors (default)
+/// - `RUST_LOG=warn` - Warnings and errors (default)
+/// - `RUST_LOG=info` - Info, warnings, and errors
 /// - `RUST_LOG=debug` - Debug and above
 /// - `RUST_LOG=trace` - Everything
 ///
@@ -1272,7 +1272,7 @@ mod tests {
 
     #[test]
     fn test_resolve_log_levels() {
-        assert_eq!(resolve_console_level(false, None), LevelFilter::Info);
+        assert_eq!(resolve_console_level(false, None), LevelFilter::Warn);
         assert_eq!(resolve_console_level(true, None), LevelFilter::Debug);
         assert_eq!(
             resolve_console_level(true, Some("error")),
@@ -1281,7 +1281,7 @@ mod tests {
         assert_eq!(resolve_console_level(false, Some("off")), LevelFilter::Off);
         assert_eq!(
             resolve_console_level(false, Some("invalid")),
-            LevelFilter::Info
+            LevelFilter::Warn
         );
         assert_eq!(resolve_file_level(false), LevelFilter::Info);
         assert_eq!(resolve_file_level(true), LevelFilter::Debug);

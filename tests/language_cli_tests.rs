@@ -95,3 +95,21 @@ fn output_follows_the_language_but_json_stays_the_same() {
         text(&ccs(&config, Some("en"), json).stdout)
     );
 }
+
+/// Routine log lines belong in the log file; the terminal gets them only on request.
+#[test]
+fn routine_log_lines_stay_out_of_the_terminal() {
+    let config = TempDir::new().unwrap();
+    let log = config.path().join("ccs.log");
+    let log = log.to_str().unwrap();
+    let args = ["--log-file", log, "session", "projects"];
+    let output = ccs(&config, None, &args);
+    assert!(output.status.success());
+    assert_eq!(text(&output.stderr), "");
+    assert!(std::fs::read_to_string(log)
+        .unwrap()
+        .contains("logger initialized"));
+
+    let debug = ccs(&config, None, &["--debug", "session", "projects"]);
+    assert!(text(&debug.stderr).contains("logger initialized"));
+}

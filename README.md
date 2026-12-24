@@ -90,7 +90,7 @@ ccs uninstall
 `ccs` 默认把日志写到 stderr，并同时写入平台配置目录中的日志文件。需要临时提高可见性或收集一次运行时，可使用：
 
 ```bash
-# 临时开启 console 和 file 的 DEBUG 日志
+# 终端默认只显示警告和错误；加 --debug 在终端和日志文件中输出 DEBUG 日志
 ccs --debug session list
 
 # 将本次运行的日志写入指定文件
