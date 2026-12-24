@@ -12,7 +12,7 @@ use claude_code_sync::history::{
 use claude_code_sync::parser::ConversationSession;
 use claude_code_sync::scm;
 use claude_code_sync::sync::SyncState;
-use claude_code_sync::undo::{undo_pull, undo_push, Snapshot};
+use claude_code_sync::undo::{undo_pull, Snapshot};
 
 struct ConfigEnvGuard(Option<std::ffi::OsString>);
 
@@ -739,96 +739,6 @@ fn test_undo_pull_restores_files() {
         history_after_undo.len(),
         0,
         "Pull operation should be removed from history"
-    );
-
-    // Verify snapshot was cleaned up
-    assert!(
-        !snapshot_path.exists(),
-        "Snapshot should be deleted after successful undo"
-    );
-}
-
-#[test]
-fn test_undo_push_resets_repo() {
-    let test_dir = TempDir::new().unwrap();
-    let history_path = test_dir.path().join("history.json");
-    let snapshots_dir = test_dir.path().join("snapshots");
-
-    // Initialize repository
-    let repo = scm::init(test_dir.path()).unwrap();
-
-    // Create and commit initial file
-    let file1 = test_dir.path().join("file1.txt");
-    fs::write(&file1, "initial content").unwrap();
-    repo.stage_all().unwrap();
-    repo.commit("Initial commit").unwrap();
-
-    // Get initial commit hash
-    let initial_commit_hash = repo.current_commit_hash().unwrap();
-
-    // Create and commit another file (simulating a push)
-    let file2 = test_dir.path().join("file2.txt");
-    fs::write(&file2, "new content").unwrap();
-    repo.stage_all().unwrap();
-    repo.commit("Second commit").unwrap();
-
-    // Verify we're at a different commit
-    let second_commit_hash = repo.current_commit_hash().unwrap();
-    assert_ne!(initial_commit_hash, second_commit_hash);
-
-    // Create a snapshot with the initial commit hash
-    let commit_hash = repo.current_commit_hash().ok();
-    let mut snapshot =
-        Snapshot::create(OperationType::Push, vec![&file2], commit_hash.as_deref()).unwrap();
-
-    // Override the git commit hash to point to initial commit
-    snapshot.git_commit_hash = Some(initial_commit_hash.clone());
-    snapshot.branch = Some("master".to_string());
-
-    let snapshot_path = snapshot.save_to_disk(Some(&snapshots_dir)).unwrap();
-
-    // Create operation history with push operation
-    let mut history = OperationHistory::from_path(Some(history_path.clone())).unwrap();
-
-    let conv_summary = ConversationSummary::new(
-        "test-session".to_string(),
-        "file2.txt".to_string(),
-        None,
-        1,
-        SyncOperation::Added,
-    )
-    .unwrap();
-
-    let mut push_record = claude_code_sync::history::OperationRecord::new(
-        OperationType::Push,
-        Some("master".to_string()),
-        vec![conv_summary],
-    );
-    push_record.snapshot_path = Some(snapshot_path.clone());
-
-    history.operations.insert(0, push_record);
-    history.save_to(Some(history_path.clone())).unwrap();
-
-    // Verify we have the second commit
-    let current_hash_before_undo = repo.current_commit_hash().unwrap();
-    assert_eq!(current_hash_before_undo, second_commit_hash);
-
-    // Undo the push
-    let result = undo_push(test_dir.path(), Some(history_path.clone())).unwrap();
-    assert!(result.contains("已撤销上一次推送"));
-    assert!(result.contains(&initial_commit_hash[..8]));
-
-    // Verify repo was reset to previous commit using scm module
-    let reopened_repo = scm::open(test_dir.path()).unwrap();
-    let current_hash_after = reopened_repo.current_commit_hash().unwrap();
-    assert_eq!(current_hash_after, initial_commit_hash);
-
-    // Verify operation history was updated
-    let history_after_undo = OperationHistory::from_path(Some(history_path)).unwrap();
-    assert_eq!(
-        history_after_undo.len(),
-        0,
-        "Push operation should be removed from history"
     );
 
     // Verify snapshot was cleaned up

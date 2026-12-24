@@ -28,11 +28,7 @@ pub struct OperationRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_path: Option<PathBuf>,
 
-    /// Git commit hash before the operation (used for push undo)
-    ///
-    /// For push operations, we store the commit hash instead of creating
-    /// a file snapshot. Undo simply resets to this commit.
-    /// This is much more efficient than storing file contents.
+    /// Commit before a push. No longer written; kept so that older history files still load.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_hash: Option<String>,
 }

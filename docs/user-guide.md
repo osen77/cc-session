@@ -46,7 +46,7 @@ volume_uuid = "AF9C9871-18AE-40C9-8D18-624E415520C6"
 
 `external_projects_root` 与 `[[project_roots]]` 不能同时配置，也不会进入设备配置同步。UUID 必须使用自己的实际卷 UUID；卷缺失、错误 UUID、改指、链式链接、嵌套挂载、项目或文件链接逃逸一律拒绝，不会创建内盘替身掩盖离线卷。统一根下所有项目（包括未来新增项目）都继承外盘来源和 mutation guard；会话维护及旧 journal、rename/delete、recycle/restore 和触及外盘原文件的 undo 保持保守拒绝。查询不完整时保留缓存，不把不可访问的数据当作删除。
 
-授权不扩大 `trusted_root`：从该目录的设备边界发现实际挂载点，再用系统调用（`statfs`、`getattrlist`）核对该挂载点的 APFS 类型、可写状态、卷 UUID、块设备和路径组件；每次访问都重新核对，不缓存结果。所有已验证目标按 canonical 路径统一拒绝重复或祖孙重叠，即使使用不同 `trusted_root` 也不例外。`undo push` 在 soft reset 失败时保留历史与旧快照；成功后只移除选中记录，不删除后来追加的其他操作。
+授权不扩大 `trusted_root`：从该目录的设备边界发现实际挂载点，再用系统调用（`statfs`、`getattrlist`）核对该挂载点的 APFS 类型、可写状态、卷 UUID、块设备和路径组件；每次访问都重新核对，不缓存结果。所有已验证目标按 canonical 路径统一拒绝重复或祖孙重叠，即使使用不同 `trusted_root` 也不例外。
 
 ```bash
 ccs schedule set --daily 05:00

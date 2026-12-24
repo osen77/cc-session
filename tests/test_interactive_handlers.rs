@@ -34,7 +34,6 @@ fn test_undo_preview_display_quiet() {
             "/path/to/file2.jsonl".to_string(),
         ],
         conversation_count: 5,
-        commit_hash: None,
         snapshot_timestamp: chrono::Utc::now(),
     };
 
@@ -50,7 +49,6 @@ fn test_undo_preview_display_normal() {
         branch: Some("main".to_string()),
         affected_files: vec![],
         conversation_count: 3,
-        commit_hash: Some("abc123def456".to_string()),
         snapshot_timestamp: chrono::Utc::now(),
     };
 
@@ -70,7 +68,6 @@ fn test_undo_preview_display_verbose() {
             "/path/to/file3.jsonl".to_string(),
         ],
         conversation_count: 10,
-        commit_hash: None,
         snapshot_timestamp: chrono::Utc::now(),
     };
 
@@ -91,28 +88,10 @@ fn test_undo_preview_many_files_verbose() {
         branch: Some("develop".to_string()),
         affected_files: many_files,
         conversation_count: 50,
-        commit_hash: None,
         snapshot_timestamp: chrono::Utc::now(),
     };
 
     // Should handle many files without panic
-    preview.display(UndoVerbosity::Verbose);
-}
-
-/// Test UndoPreview with push operation and commit hash
-#[test]
-fn test_undo_preview_push_with_commit() {
-    let preview = UndoPreview {
-        operation_type: OperationType::Push,
-        operation_timestamp: chrono::Utc::now(),
-        branch: Some("feature-branch".to_string()),
-        affected_files: vec![],
-        conversation_count: 7,
-        commit_hash: Some("1234567890abcdef1234567890abcdef12345678".to_string()),
-        snapshot_timestamp: chrono::Utc::now() - chrono::Duration::hours(2),
-    };
-
-    // Should display commit hash in verbose mode
     preview.display(UndoVerbosity::Verbose);
 }
 
@@ -252,7 +231,6 @@ fn test_undo_preview_field_access() {
         branch: Some("test-branch".to_string()),
         affected_files: vec!["file1.jsonl".to_string()],
         conversation_count: 42,
-        commit_hash: Some("abc123".to_string()),
         snapshot_timestamp: snapshot_time,
     };
 
@@ -261,7 +239,6 @@ fn test_undo_preview_field_access() {
     assert_eq!(preview.branch, Some("test-branch".to_string()));
     assert_eq!(preview.affected_files.len(), 1);
     assert_eq!(preview.conversation_count, 42);
-    assert_eq!(preview.commit_hash, Some("abc123".to_string()));
 }
 
 /// Test empty files list handling
@@ -273,7 +250,6 @@ fn test_undo_preview_empty_files() {
         branch: None,
         affected_files: vec![],
         conversation_count: 0,
-        commit_hash: Some("def456".to_string()),
         snapshot_timestamp: chrono::Utc::now(),
     };
 

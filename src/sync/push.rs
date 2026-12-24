@@ -1613,36 +1613,6 @@ pub fn push_history(
         let has_changes = repo.has_changes()?;
         scheduled_changed = has_changes;
         if has_changes {
-            // Get the current commit hash before making any changes
-            // This allows us to undo the push later by resetting to this commit
-            // Note: We don't create file snapshots for push - git already has history!
-            // Undo push simply does `git reset` to this commit.
-            // On a brand new repo with no commits, this will be None (no undo available for first push)
-            let commit_before_push = repo.current_commit_hash().ok();
-
-            if let Some(ref hash) = commit_before_push {
-                if verbosity != VerbosityLevel::Quiet {
-                    println!(
-                        "{}",
-                        tr!(
-                            "  {} 已记录提交 {}，可用于撤销",
-                            "  {} Recorded commit {} for undo",
-                            "✓".green(),
-                            &hash[..8]
-                        )
-                    );
-                }
-            } else if verbosity != VerbosityLevel::Quiet {
-                println!(
-                    "{}",
-                    tr!(
-                        "  {} 首次推送，没有可撤销到的提交",
-                        "  {} First push - no previous commit to undo to",
-                        "ℹ".cyan()
-                    )
-                );
-            }
-
             let default_message = format!(
                 "Sync {} sessions at {}",
                 sessions.len(),
@@ -1683,15 +1653,11 @@ pub fn push_history(
             // ============================================================================
             // CREATE AND SAVE OPERATION RECORD
             // ============================================================================
-            let mut operation_record = OperationRecord::new(
+            let operation_record = OperationRecord::new(
                 OperationType::Push,
                 Some(branch_name.clone()),
                 pushed_conversations.clone(),
             );
-
-            // Store commit hash for undo (no file snapshot needed - git has history)
-            // On first push (no prior commits), this will be None
-            operation_record.commit_hash = commit_before_push;
 
             // Load operation history and add this operation
             let mut history = match OperationHistory::load() {

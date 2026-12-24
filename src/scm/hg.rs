@@ -278,13 +278,6 @@ impl Scm for HgScm {
         self.run_hg(&["pull", "-u", remote])?;
         Ok(())
     }
-
-    fn reset_soft(&self, commit: &str) -> Result<()> {
-        // In Mercurial, we use 'update' to move to a revision
-        // This is similar to a soft reset - working directory is updated
-        self.run_hg(&["update", "-r", commit])?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

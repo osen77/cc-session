@@ -294,50 +294,6 @@ fn test_list_remotes(#[case] backend: Backend) {
 }
 
 // =============================================================================
-// Reset Operations Tests
-// =============================================================================
-
-#[rstest]
-#[case::git(Backend::Git)]
-#[case::mercurial(Backend::Mercurial)]
-fn test_reset_soft(#[case] backend: Backend) {
-    if !backend.is_available() {
-        eprintln!("Skipping: {:?} not installed", backend);
-        return;
-    }
-
-    let temp = TempDir::new().unwrap();
-    let repo = scm::init_with_backend(temp.path(), backend).unwrap();
-
-    // Create first commit
-    fs::write(temp.path().join("file1.txt"), "content1").unwrap();
-    repo.stage_all().unwrap();
-    repo.commit("First commit").unwrap();
-    let first_hash = repo.current_commit_hash().unwrap();
-
-    // Create second commit
-    fs::write(temp.path().join("file2.txt"), "content2").unwrap();
-    repo.stage_all().unwrap();
-    repo.commit("Second commit").unwrap();
-    let second_hash = repo.current_commit_hash().unwrap();
-
-    assert_ne!(first_hash, second_hash);
-
-    // Reset to first commit
-    repo.reset_soft(&first_hash).unwrap();
-
-    // Should be back at first commit
-    let current_hash = repo.current_commit_hash().unwrap();
-    assert_eq!(current_hash, first_hash);
-
-    // Git soft reset keeps working directory, Mercurial update does not
-    // Only check file existence for Git
-    if backend == Backend::Git {
-        assert!(temp.path().join("file2.txt").exists());
-    }
-}
-
-// =============================================================================
 // Backend Detection Tests
 // =============================================================================
 

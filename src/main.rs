@@ -267,7 +267,7 @@ enum Commands {
         action: RemoteAction,
     },
 
-    /// Undo the last sync operation
+    /// Undo the last pull
     Undo {
         #[command(subcommand)]
         operation: UndoOperation,
@@ -475,13 +475,6 @@ enum RemoteAction {
 enum UndoOperation {
     /// Undo the last pull operation
     Pull {
-        /// Preview the undo without executing it
-        #[arg(long)]
-        preview: bool,
-    },
-
-    /// Undo the last push operation
-    Push {
         /// Preview the undo without executing it
         #[arg(long)]
         preview: bool,
@@ -1358,9 +1351,6 @@ fn run() -> Result<()> {
             match operation {
                 UndoOperation::Pull { preview } => {
                     handle_undo_pull(preview, verbosity)?;
-                }
-                UndoOperation::Push { preview } => {
-                    handle_undo_push(preview, verbosity)?;
                 }
             }
         }

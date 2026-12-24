@@ -46,7 +46,7 @@ pub use session::{
     handle_session_search, handle_session_show, CleanOptions,
 };
 pub use setup::handle_setup;
-pub use undo::{handle_undo_pull, handle_undo_push};
+pub use undo::handle_undo_pull;
 pub use uninstall::handle_uninstall;
 pub use unlock_delete::handle_unlock_delete;
 pub use update::{check_for_update_silent, handle_update, print_update_notification};

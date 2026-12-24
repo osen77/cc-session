@@ -149,9 +149,6 @@ pub trait Scm: Send + Sync {
     /// Pull from a remote repository (fetch + merge/update).
     fn pull(&self, remote: &str, branch: &str) -> Result<()>;
 
-    /// Reset to a specific commit (soft reset - keeps working directory).
-    fn reset_soft(&self, commit: &str) -> Result<()>;
-
     /// Whether some commit has `path` with exactly this content.
     ///
     /// Backends that cannot tell answer yes, which treats the content as outdated.

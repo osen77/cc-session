@@ -411,10 +411,6 @@ impl Scm for GitScm {
         Ok(())
     }
 
-    fn reset_soft(&self, commit: &str) -> Result<()> {
-        self.run_git_ok(&["reset", "--soft", commit])
-    }
-
     fn was_committed(&self, path: &str, content: &[u8]) -> Result<bool> {
         use std::io::Write;
         let mut child = Command::new("git")

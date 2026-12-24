@@ -154,23 +154,6 @@ impl OperationHistory {
         self.operations.is_empty()
     }
 
-    /// Remove only the selected record, preserving operations appended since selection.
-    /// The on-disk record has no ID, so match its complete persisted value.
-    pub fn remove_operation(record: &OperationRecord, path: Option<PathBuf>) -> Result<bool> {
-        let file_path = match path {
-            Some(path) => path,
-            None => Self::history_file_path()?,
-        };
-        let _lock = FileLock::acquire(&file_path.with_extension("lock"))?;
-        let mut current = Self::from_path(Some(file_path.clone()))?;
-        let Some(index) = current.operations.iter().position(|candidate| candidate == record) else {
-            return Ok(false);
-        };
-        current.operations.remove(index);
-        persist_json_pretty_atomic(&file_path, &current)?;
-        Ok(true)
-    }
-
     /// Remove the most recent operation of a specific type
     ///
     /// This is used by undo operations to remove the undone operation from history.
@@ -641,35 +624,22 @@ mod tests {
     }
 
     #[test]
-    fn test_remove_selected_operation_preserves_later_push_and_pull() {
-        let (_temp_dir, path) = setup_test_env();
-        let selected = OperationRecord::new(OperationType::Push, Some("selected".into()), vec![]);
-        let mut original = OperationHistory::new();
-        original.add_operation_to(selected.clone(), Some(path.clone())).unwrap();
-        let mut later = OperationHistory::from_path(Some(path.clone())).unwrap();
-        let push = OperationRecord::new(OperationType::Push, Some("later".into()), vec![]);
-        let pull = OperationRecord::new(OperationType::Pull, None, vec![]);
-        later.add_operation_to(push.clone(), Some(path.clone())).unwrap();
-        later.add_operation_to(pull.clone(), Some(path.clone())).unwrap();
-
-        assert!(OperationHistory::remove_operation(&selected, Some(path.clone())).unwrap());
-        let current = OperationHistory::from_path(Some(path.clone())).unwrap();
-        assert_eq!(current.operations, vec![pull, push]);
-        let before = fs::read(&path).unwrap();
-        assert!(!OperationHistory::remove_operation(&selected, Some(path.clone())).unwrap());
-        assert_eq!(fs::read(path).unwrap(), before);
+    fn test_max_history_size_constant() {
+        assert_eq!(MAX_HISTORY_SIZE, 5);
     }
 
     #[test]
     fn test_stale_history_append_preserves_later_records_without_resurrecting_undo() {
         let (_temp_dir, path) = setup_test_env();
-        let selected = OperationRecord::new(OperationType::Push, Some("selected".into()), vec![]);
+        let selected = OperationRecord::new(OperationType::Pull, Some("selected".into()), vec![]);
         let mut stale = OperationHistory::new();
-        stale.add_operation_to(selected.clone(), Some(path.clone())).unwrap();
+        stale.add_operation_to(selected, Some(path.clone())).unwrap();
         let later = OperationRecord::new(OperationType::Push, Some("later".into()), vec![]);
         let mut current = OperationHistory::from_path(Some(path.clone())).unwrap();
         current.add_operation_to(later.clone(), Some(path.clone())).unwrap();
-        assert!(OperationHistory::remove_operation(&selected, Some(path.clone())).unwrap());
+        assert!(current
+            .remove_last_operation_by_type(OperationType::Pull, Some(path.clone()))
+            .unwrap());
 
         let appended = OperationRecord::new(OperationType::Pull, None, vec![]);
         stale.add_operation_to(appended.clone(), Some(path.clone())).unwrap();
@@ -677,10 +647,5 @@ mod tests {
             OperationHistory::from_path(Some(path)).unwrap().operations,
             vec![appended, later]
         );
-    }
-
-    #[test]
-    fn test_max_history_size_constant() {
-        assert_eq!(MAX_HISTORY_SIZE, 5);
     }
 }

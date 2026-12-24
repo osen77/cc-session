@@ -149,21 +149,12 @@ bb.password = your-app-password
 | `push` (remote) | `hg push` |
 | `pull` | `hg pull -u` |
 | `status` | `hg status` |
-| `undo push` | `hg update -r` |
 
 ### Branch Handling
 
 - Mercurial uses named branches differently than Git
 - The default branch is `default` (not `main` or `master`)
 - `ccs` uses `hg branch` to detect the current branch
-
-### Reset Behavior
-
-When undoing a push operation:
-- Git: Soft reset preserves working directory changes
-- Mercurial: `hg update` to a previous revision removes files from newer revisions
-
-This is a semantic difference between the two SCMs.
 
 ---
 
