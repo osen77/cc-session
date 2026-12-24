@@ -2629,6 +2629,52 @@ fn commit_batch_deletion(
 // Interactive Menu Functions
 // ============================================================================
 
+/// Rows of the project menu. Projects with a single session are folded into one row
+/// so that one-off runs do not bury the projects in use.
+struct ProjectMenuRows {
+    /// Projects in display order: the regular ones, then the folded ones.
+    projects: Vec<ProjectSummary>,
+    /// How many of `projects` are listed directly.
+    listed: usize,
+}
+
+impl ProjectMenuRows {
+    fn new(projects: &[ProjectSummary]) -> Self {
+        let (single, regular): (Vec<_>, Vec<_>) = projects
+            .iter()
+            .cloned()
+            .partition(|project| project.session_count <= 1);
+        // One row in place of one row, or a menu of nothing but that row, helps nobody.
+        if single.len() < 2 || regular.is_empty() {
+            return Self {
+                projects: projects.to_vec(),
+                listed: projects.len(),
+            };
+        }
+        let listed = regular.len();
+        Self {
+            projects: regular.into_iter().chain(single).collect(),
+            listed,
+        }
+    }
+
+    fn folded(&self) -> &[ProjectSummary] {
+        &self.projects[self.listed..]
+    }
+}
+
+fn project_menu_label(project: &ProjectSummary) -> String {
+    let time = project
+        .last_activity
+        .as_ref()
+        .map(|t| format_relative_time(t))
+        .unwrap_or_else(|| "Unknown".to_string());
+    format!(
+        "{:<30} {:>3} sessions  {}",
+        project.name, project.session_count, time
+    )
+}
+
 /// Show project selection menu
 fn show_project_menu(projects: &[ProjectSummary]) -> Result<ProjectMenuChoice> {
     if projects.is_empty() {
@@ -2636,24 +2682,34 @@ fn show_project_menu(projects: &[ProjectSummary]) -> Result<ProjectMenuChoice> {
         return Ok(ProjectMenuChoice::Exit);
     }
 
-    let mut options: Vec<String> = projects
-        .iter()
-        .map(|p| {
-            let time = p
-                .last_activity
-                .as_ref()
-                .map(|t| format_relative_time(t))
-                .unwrap_or_else(|| "Unknown".to_string());
-            format!("{:<30} {:>3} sessions  {}", p.name, p.session_count, time)
-        })
-        .collect();
-
+    let rows = ProjectMenuRows::new(projects);
+    let labels: Vec<String> = rows.projects.iter().map(project_menu_label).collect();
+    let folded = rows.folded().len();
+    // Listed projects, the folded ones (found by typing), the row that opens them, Exit.
+    let mut options = labels.clone();
+    if folded > 0 {
+        options.push(format!("Single-session projects ({folded})"));
+    }
     options.push("Exit".to_string());
 
     loop {
-        match NavSelect::new("Select a project:", options.clone()).prompt()? {
-            NavOutcome::Selected(idx) if idx < projects.len() => {
-                return Ok(ProjectMenuChoice::Select(projects[idx].clone()));
+        let menu = NavSelect::new("Select a project:", options.clone())
+            .with_folded(rows.listed..rows.projects.len());
+        match menu.prompt()? {
+            NavOutcome::Selected(idx) if idx < rows.projects.len() => {
+                return Ok(ProjectMenuChoice::Select(rows.projects[idx].clone()));
+            }
+            NavOutcome::Selected(idx) if folded > 0 && idx == rows.projects.len() => {
+                let menu = NavSelect::new(
+                    "Select a single-session project:",
+                    labels[rows.listed..].to_vec(),
+                );
+                match menu.prompt()? {
+                    NavOutcome::Selected(idx) => {
+                        return Ok(ProjectMenuChoice::Select(rows.folded()[idx].clone()));
+                    }
+                    NavOutcome::Back | NavOutcome::Cancel => continue,
+                }
             }
             NavOutcome::Selected(_) => return Ok(ProjectMenuChoice::Exit), // "Exit" row
             // Top level has no parent: re-render instead of exiting.
@@ -8825,6 +8881,33 @@ mod tests {
             dir_path: dir_path.to_path_buf(),
             session_count: 1,
             last_activity: None,
+        }
+    }
+
+    #[test]
+    fn project_menu_folds_single_session_projects() {
+        let project = |name: &str, session_count| ProjectSummary {
+            session_count,
+            ..project_summary_named(name, Path::new("/p"))
+        };
+        let names = |projects: &[ProjectSummary]| -> Vec<String> {
+            projects.iter().map(|p| p.name.clone()).collect()
+        };
+        let mixed = [
+            project("one", 1),
+            project("big", 9),
+            project("two", 1),
+            project("small", 2),
+        ];
+        let rows = ProjectMenuRows::new(&mixed);
+        assert_eq!(names(&rows.projects), ["big", "small", "one", "two"]);
+        assert_eq!(names(rows.folded()), ["one", "two"]);
+
+        // Folding one project, or all of them, would only add a step.
+        for few in [&mixed[..2], &[project("a", 1), project("b", 1)][..]] {
+            let rows = ProjectMenuRows::new(few);
+            assert!(rows.folded().is_empty());
+            assert_eq!(names(&rows.projects), names(few));
         }
     }
 

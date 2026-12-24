@@ -33,6 +33,7 @@ pub struct NavSelect {
     options: Vec<String>,
     page_size: usize,
     help_message: Option<String>,
+    folded: std::ops::Range<usize>,
 }
 
 const DEFAULT_PAGE_SIZE: usize = 15;
@@ -45,7 +46,14 @@ impl NavSelect {
             options,
             page_size: DEFAULT_PAGE_SIZE,
             help_message: None,
+            folded: 0..0,
         }
+    }
+
+    /// Leave these options out of the list until the user types a filter.
+    pub fn with_folded(mut self, folded: std::ops::Range<usize>) -> Self {
+        self.folded = folded;
+        self
     }
 
     #[allow(dead_code)]
@@ -75,7 +83,7 @@ impl NavSelect {
         let help = self
             .help_message
             .unwrap_or_else(|| DEFAULT_HELP.to_string());
-        let mut state = NavState::new(self.options, page_size);
+        let mut state = NavState::new(self.options, page_size).with_folded(self.folded);
         let mut stdout = std::io::stdout();
 
         let guard = RawModeGuard::enable()?;
@@ -122,6 +130,8 @@ struct NavState {
     /// Scroll offset within `filtered` (first visible row).
     offset: usize,
     page_size: usize,
+    /// Options shown only while a filter is typed.
+    folded: std::ops::Range<usize>,
 }
 
 impl NavState {
@@ -136,7 +146,14 @@ impl NavState {
             cursor: 0,
             offset: 0,
             page_size: page_size.max(1),
+            folded: 0..0,
         }
+    }
+
+    fn with_folded(mut self, folded: std::ops::Range<usize>) -> Self {
+        self.folded = folded;
+        self.refilter();
+        self
     }
 
     /// Apply one key press. `Some(outcome)` ends the menu; `None` means the
@@ -204,6 +221,7 @@ impl NavState {
         let followed = self.filtered.get(self.cursor).copied();
         let needle = self.filter.to_lowercase();
         self.filtered = (0..self.options.len())
+            .filter(|i| !needle.is_empty() || !self.folded.contains(i))
             .filter(|&i| self.lowered[i].contains(&needle))
             .collect();
         self.cursor = followed
@@ -358,6 +376,20 @@ mod tests {
 
     fn abc_state() -> NavState {
         state(&["alpha", "beta", "gamma", "delta"], 15)
+    }
+
+    #[test]
+    fn folded_options_show_up_only_while_filtering() {
+        let mut s = abc_state().with_folded(1..3);
+        assert_eq!(s.filtered, vec![0, 3]);
+        s.handle_key(key(KeyCode::Char('g')));
+        assert_eq!(s.filtered, vec![2]);
+        assert_eq!(
+            s.handle_key(key(KeyCode::Enter)),
+            Some(NavOutcome::Selected(2))
+        );
+        s.handle_key(key(KeyCode::Backspace));
+        assert_eq!(s.filtered, vec![0, 3]);
     }
 
     #[test]
