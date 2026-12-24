@@ -120,6 +120,7 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 24 小时内的文件：`{config_dir}/recent-fingerprints-{source}.json` 记录 inode、长度、纳秒级 mtime 和 ctime，全部一致才复用。程序无法回拨 ctime，所以同长度改写并恢复 mtime 也能识别。3 秒内刚变过的不记录；Windows 没有 ctime，照旧每次重读。
 - `session overview` 的最近提问用同一机制存在 `{config_dir}/recent-messages.json`，避免磁盘缓存冷时倒读长会话。Agy 有独立日志文件，不缓存；空结果可能是读取失败，也不缓存。
 - 回收、清理等改动文件的动作仍在执行时重新计算指纹。
+- 会话每写入一次，下一条命令要完整哈希它三遍（扫描、写索引前后各一遍校验）。次数不能减，所以 4MB 以上的文件用多线程 blake3，摘要值不变。Agy 没有索引，每次全部解析，先并行预解析再按序记录诊断。
 
 ### 9. 同步比较与拉取 (`sync/{discovery,pull,push,memory}.rs`)
 - push 和 pull 都只在内存里留 `SessionDigest`（ID、内容哈希、时间、条数、`cwd`），冲突、新增和写入时才重读全文。保留全文会让真实历史占到 10GB 以上。`SourceVersion`（长度 + mtime，解析前取）相同即视为没变，不再解析第二遍；有损坏行的文件不设此标记，照旧完整复核。

@@ -53,6 +53,9 @@ pub fn fingerprint_trust_cutoff_secs() -> i64 {
         })
 }
 
+/// Files from this size on are hashed with several threads.
+const PARALLEL_HASH_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Stream a file through BLAKE3 without loading its complete contents in memory.
 pub fn fingerprint_file(path: &Path) -> Result<FileFingerprint> {
     #[cfg(test)]
@@ -69,8 +72,13 @@ pub fn fingerprint_file(path: &Path) -> Result<FileFingerprint> {
             path.display()
         )
     })?;
+    // An active session can reach hundreds of megabytes and is hashed again after every
+    // write to it, so large files are hashed on all cores, block by block.
+    let large = file
+        .metadata()
+        .is_ok_and(|metadata| metadata.len() >= PARALLEL_HASH_BYTES);
     let mut hasher = blake3::Hasher::new();
-    let mut buffer = [0_u8; 64 * 1024];
+    let mut buffer = vec![0_u8; if large { 8 * 1024 * 1024 } else { 64 * 1024 }];
     let mut bytes = 0_u64;
     loop {
         let read = file.read(&mut buffer).with_context(|| {
@@ -82,7 +90,11 @@ pub fn fingerprint_file(path: &Path) -> Result<FileFingerprint> {
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
+        if large {
+            hasher.update_rayon(&buffer[..read]);
+        } else {
+            hasher.update(&buffer[..read]);
+        }
         bytes = bytes.saturating_add(read as u64);
     }
     Ok(FileFingerprint {
@@ -848,6 +860,19 @@ mod tests {
 
     fn path_key(p: &Path) -> String {
         canonical_utf8_key(p).unwrap_or_else(|| p.to_string_lossy().to_string())
+    }
+
+    #[test]
+    fn large_files_get_the_same_fingerprint_as_a_plain_hash() {
+        let temp = tempfile::tempdir().unwrap();
+        for len in [0, 100, PARALLEL_HASH_BYTES as usize - 1, 20 * 1024 * 1024 + 7] {
+            let content: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            let path = temp.path().join("s.jsonl");
+            std::fs::write(&path, &content).unwrap();
+            let fingerprint = fingerprint_file(&path).unwrap();
+            assert_eq!(fingerprint.digest, blake3::hash(&content).to_hex().to_string());
+            assert_eq!(fingerprint.bytes, len as u64);
+        }
     }
 
     #[test]

@@ -31,7 +31,7 @@ use crate::codex::{
 use crate::config::ConfigManager;
 use crate::filter::{ConfigSyncSettings, FilterConfig};
 use crate::omp::{omp_sessions_dir, OmpSession};
-use crate::parser::ConversationSession;
+use crate::parser::{ConversationSession, ParseOutcome};
 use crate::path_security::{
     canonical_utf8_key, safe_join_within_root, safe_join_within_sync_projects_root,
     safe_project_relative_path, safe_relative_path_within_root, validate_directory_candidate,
@@ -1960,6 +1960,44 @@ fn scan_omp_summaries_cached(
     Ok(())
 }
 
+/// Parse the transcripts a scan is about to need in parallel; there is no index for them,
+/// so every command reads them all. The scan parses what is missing here itself.
+fn prefetch_agy_transcripts(
+    agy_root: &Path,
+    db_rows: &[crate::agy::AgyDbSummary],
+    project_filter: Option<&str>,
+) -> HashMap<PathBuf, Result<ParseOutcome<AgySession>>> {
+    use rayon::prelude::*;
+    let known: HashSet<&str> = db_rows
+        .iter()
+        .map(|db| db.conversation_id.as_str())
+        .collect();
+    let mut ids: Vec<String> = db_rows
+        .iter()
+        .filter(|db| project_filter.is_none_or(|name| project_name_matches(&db.project_name, name)))
+        .map(|db| db.conversation_id.clone())
+        .collect();
+    let brain_dir = agy_brain_dir(agy_root);
+    if fs::symlink_metadata(&brain_dir).is_ok_and(|metadata| metadata.is_dir()) {
+        ids.extend(
+            fs::read_dir(&brain_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|id| !id.starts_with('.') && !known.contains(id.as_str())),
+        );
+    }
+    ids.into_par_iter()
+        .filter_map(|id| {
+            let (_, path) = resolve_transcript_paths(agy_root, &id)?;
+            let outcome = AgySession::from_file_with_report(&path);
+            Some((path, outcome))
+        })
+        .collect()
+}
+
 /// Scan Google Antigravity CLI (`agy`) sessions from `conversation_summaries.db` and
 /// `brain/<id>/.system_generated/logs/transcript*.jsonl`.
 ///
@@ -2013,6 +2051,12 @@ fn scan_agy_summaries(
         }
     };
 
+    let mut parsed = prefetch_agy_transcripts(agy_root, &db_rows, project_filter);
+    let mut parse = |path: &Path| {
+        parsed
+            .remove(path)
+            .unwrap_or_else(|| AgySession::from_file_with_report(path))
+    };
     let mut seen_ids: HashSet<String> = HashSet::new();
 
     for db in db_rows {
@@ -2032,7 +2076,7 @@ fn scan_agy_summaries(
                     diagnostics.bytes_considered.saturating_add(meta.len());
                 diagnostics.parsed_bytes = diagnostics.parsed_bytes.saturating_add(meta.len());
             }
-            match AgySession::from_file_with_report(&summary_path) {
+            match parse(&summary_path) {
                 Ok(outcome) => {
                     diagnostics.parse_ms = diagnostics
                         .parse_ms
@@ -2112,7 +2156,7 @@ fn scan_agy_summaries(
                 };
                 diagnostics.files_seen += 1;
                 let parse_started = Instant::now();
-                match AgySession::from_file_with_report(&summary_path) {
+                match parse(&summary_path) {
                     Ok(outcome) => {
                         diagnostics.parse_ms = diagnostics
                             .parse_ms
