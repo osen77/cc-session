@@ -627,6 +627,7 @@ ccs session clean --dry-run       # 只看会清理什么（加 --json 输出完
 ccs session clean --yes           # 不询问，只清理默认勾选的部分
 ccs session clean -p my-project -s claude
 ccs session clean --yes --remote  # 同时从同步仓库删除，让其他设备也删
+ccs session clean <完整会话 ID>…   # 只处理点名的会话
 ```
 
 | 类别 | 条件 | 默认勾选 |
@@ -639,7 +640,7 @@ ccs session clean --yes --remote  # 同时从同步仓库删除，让其他设�
 | 项目目录已不存在 | 目录没了，且该项目不超过 2 个会话 | 否 |
 | 零散小项目 | 项目不超过 2 个会话，且用户消息不超过 2 条 | 否 |
 
-24 小时内有活动的、`keep` 过的、有自定义标题的和当前会话不会列出，Agy 会话只读，也不处理。会话的附属目录（子代理记录、工具输出）跟随主文件一起移动，`ccs session restore <id>` 一起恢复并把会话标记为保留。回收区在 ccs 配置目录的 `session-recycle/` 下；会话存在另一块磁盘时，移动会占用配置目录所在磁盘的空间，不够时不会动任何文件。
+24 小时内有活动的、`keep` 过的、有自定义标题的和当前会话不会列出，Agy 会话只读，也不处理。直接给出会话 ID 时不看上面的分类，有自定义标题的也能清理，其余保护不变；任何一个 ID 找不到就不动任何会话。会话的附属目录（子代理记录、工具输出）跟随主文件一起移动，`ccs session restore <id>` 一起恢复并把会话标记为保留。回收区在 ccs 配置目录的 `session-recycle/` 下；会话存在另一块磁盘时，移动会占用配置目录所在磁盘的空间，不够时不会动任何文件。
 
 旧版本会把子代理记录也推进同步仓库。`ccs session clean --repo-subagents` 列出数量和大小，确认后从仓库删除，本机文件不动；git 历史仍保留，`.git` 不会变小。
 

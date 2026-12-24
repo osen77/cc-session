@@ -327,6 +327,33 @@ fn project_and_source_filters_limit_the_selection() {
 }
 
 #[test]
+fn named_sessions_are_cleaned_despite_a_title_but_not_other_protection() {
+    let fixture = Fixture::populated();
+    let before = fixture.snapshot();
+    let typo = fixture.run(&["session", "clean", "titled", "no-such", "--yes"], &[]);
+    assert!(!typo.status.success());
+    assert!(String::from_utf8_lossy(&typo.stderr).contains("no-such"));
+    fixture.ok(&["session", "clean", "titled"]);
+    assert_eq!(fixture.snapshot(), before);
+
+    let args = [
+        "session", "clean", "titled", "work-0", "kept", "recent", "running", "--yes",
+    ];
+    let output = fixture.run(&args, &[("CLAUDE_CODE_SESSION_ID", "running")]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("已标记保留 1"), "{stdout}");
+    for gone in ["titled", "work-0"] {
+        assert!(!fixture.path(gone).exists(), "{gone}");
+    }
+    for stays in ["kept", "recent", "running", "script", "empty", "work-1"] {
+        assert!(fixture.path(stays).exists(), "{stays}");
+    }
+    fixture.ok(&["session", "restore", "titled"]);
+    assert!(fixture.path("titled").exists());
+}
+
+#[test]
 fn too_little_space_stops_before_anything_moves() {
     let fixture = Fixture::populated();
     let before = fixture.snapshot();

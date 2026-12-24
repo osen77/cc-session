@@ -25,6 +25,8 @@ const SAMPLE_WIDTH: usize = 36;
 /// Options of `ccs session clean`.
 #[derive(Debug, Clone, Default)]
 pub struct CleanOptions {
+    /// Clean exactly these sessions instead of what the rules find.
+    pub sessions: Vec<String>,
     pub project: Option<String>,
     pub dry_run: bool,
     pub yes: bool,
@@ -217,6 +219,7 @@ fn build_plan(
     sessions: Vec<LocalSession>,
     state: &MaintenanceState,
     project_filter: Option<&str>,
+    named: &[String],
     current_session: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<Plan> {
@@ -235,8 +238,24 @@ fn build_plan(
         .filter(|session| {
             project_filter
                 .is_none_or(|name| project_name_matches(&session.summary.project_name, name))
+                && (named.is_empty() || named.contains(&session.summary.session_id))
         })
         .collect();
+    let unknown: Vec<&str> = named
+        .iter()
+        .filter(|id| {
+            !sessions
+                .iter()
+                .any(|session| session.summary.session_id == **id)
+        })
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        bail!(
+            "找不到这些会话（需要完整 ID），未清理任何会话：{}",
+            unknown.join("、")
+        );
+    }
     let temporary = temporary_roots();
     let missing: HashMap<String, bool> = sessions
         .iter()
@@ -276,13 +295,19 @@ fn build_plan(
                 cwd_missing: summary.cwd.as_ref().is_some_and(|cwd| missing[cwd]),
                 project_sessions: project_sizes[&summary.project_name],
                 last_active: spoken.max(session.modified),
-                custom_title: summary.has_custom_title,
+                // Naming a session is a clearer statement than the title it carries.
+                custom_title: summary.has_custom_title && named.is_empty(),
                 keep: entry.is_some_and(|entry| entry.keep),
                 current: current_session == Some(summary.session_id.as_str()),
                 recycled: entry.is_some_and(|entry| entry.lifecycle == LifecycleState::Recycled),
                 duplicate: ids[&(session.source, summary.session_id.clone())] > 1,
             };
-            let Some(category) = categorize(&facts) else {
+            let category = if named.is_empty() {
+                categorize(&facts)
+            } else {
+                Some(CleanupCategory::Named)
+            };
+            let Some(category) = category else {
                 return Ok(None);
             };
             if let Some(reason) = protection(&facts, now) {
@@ -415,6 +440,10 @@ fn print_preview(plan: &Plan) {
         selected.len(),
         format_bytes(plan.bytes(&selected))
     );
+    print_protected(plan);
+}
+
+fn print_protected(plan: &Plan) {
     if !plan.protected.is_empty() {
         let reasons: Vec<String> = plan
             .protected
@@ -836,7 +865,9 @@ pub fn handle_repo_subagents_clean(dry_run: bool, yes: bool) -> Result<()> {
         let entry = entry?;
         let relative = entry.path().strip_prefix(&projects)?;
         if entry.file_type().is_file()
-            && relative.extension().is_some_and(|extension| extension == "jsonl")
+            && relative
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
             && crate::session_diagnostics::is_subagent_transcript(relative)
         {
             bytes += entry.metadata()?.len();
@@ -847,7 +878,11 @@ pub fn handle_repo_subagents_clean(dry_run: bool, yes: bool) -> Result<()> {
         println!("同步仓库里没有子代理记录。");
         return Ok(());
     }
-    println!("同步仓库里有 {} 个子代理记录，{}。", files.len(), format_bytes(bytes));
+    println!(
+        "同步仓库里有 {} 个子代理记录，{}。",
+        files.len(),
+        format_bytes(bytes)
+    );
     if dry_run {
         return Ok(());
     }
@@ -900,6 +935,7 @@ pub fn handle_session_clean(source: SessionSourceFilter, options: CleanOptions) 
         local_sessions(source, &roots, &config_dir)?,
         &state,
         options.project.as_deref(),
+        &options.sessions,
         current.as_deref(),
         Utc::now(),
     )?;
@@ -982,6 +1018,10 @@ pub fn handle_session_clean(source: SessionSourceFilter, options: CleanOptions) 
     } else {
         execute(&plan, &selected, remote, &roots, &config_dir, options.json)?
     };
+    if !options.json && !options.sessions.is_empty() {
+        // Asked for by name, so say when some of them stayed.
+        print_protected(&plan);
+    }
     if options.json {
         let value = plan_json(&plan, &selected, Some(&outcome));
         println!("{}", serde_json::to_string_pretty(&value)?);

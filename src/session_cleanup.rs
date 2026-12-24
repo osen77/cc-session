@@ -71,6 +71,8 @@ impl Protection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CleanupCategory {
+    /// The user named the session, whatever the rules say about it.
+    Named,
     Empty,
     TemporaryCwd,
     ScriptShort,
@@ -83,6 +85,7 @@ pub(crate) enum CleanupCategory {
 impl CleanupCategory {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Named => "指定的会话",
             Self::Empty => "空会话",
             Self::TemporaryCwd => "临时目录",
             Self::ScriptShort => "脚本调用",
@@ -95,7 +98,10 @@ impl CleanupCategory {
 
     /// Whether the category is ticked, and cleaned by `--yes`, without a further choice.
     pub(crate) fn selected_by_default(self) -> bool {
-        matches!(self, Self::Empty | Self::TemporaryCwd | Self::ScriptShort)
+        matches!(
+            self,
+            Self::Named | Self::Empty | Self::TemporaryCwd | Self::ScriptShort
+        )
     }
 }
 

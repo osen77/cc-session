@@ -25,8 +25,8 @@ mod session_maintenance;
 mod session_model;
 mod session_search;
 mod sync;
-mod undo;
 mod unchanged_files;
+mod undo;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -698,6 +698,10 @@ enum SessionAction {
 
     /// Find throwaway sessions (empty, temporary, script runs) and move them to the recycle store
     Clean {
+        /// Clean exactly these sessions (full IDs), also when they have a custom title
+        #[arg(value_name = "SESSION_ID", conflicts_with = "repo_subagents")]
+        sessions: Vec<String>,
+
         /// Only this project
         #[arg(long, short = 'p')]
         project: Option<String>,
@@ -1466,6 +1470,7 @@ fn main() -> Result<()> {
                     )?;
                 }
                 Some(SessionAction::Clean {
+                    sessions,
                     project: clean_project,
                     dry_run,
                     yes,
@@ -1477,6 +1482,7 @@ fn main() -> Result<()> {
                         return handle_repo_subagents_clean(dry_run, yes);
                     }
                     let options = CleanOptions {
+                        sessions,
                         project: clean_project.or(project),
                         dry_run,
                         yes,
