@@ -1,10 +1,10 @@
-//! Content fingerprints of recently modified session files, reused while the file is
-//! provably the same.
+//! Results derived from a file's content, reused while the file is provably the same.
 //!
-//! The session index trusts size and mtime only for files older than a day. Active files
-//! need stronger evidence: inode, length and nanosecond mtime *and* ctime. Every write
+//! The session index trusts size and mtime only for files older than a day. Files that
+//! may be active need stronger evidence: inode, length and nanosecond mtime *and* ctime. Every write
 //! moves ctime and programs cannot set it back, so equal evidence means equal content.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::Metadata;
@@ -57,48 +57,49 @@ impl Evidence {
     }
 }
 
-/// Fingerprints by canonical path. Losing the file only costs time.
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct RecentFingerprints {
-    files: HashMap<PathBuf, (Evidence, String)>,
+/// Values by path. Losing the file only costs time.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct UnchangedFiles<V> {
+    /// Values computed by another version may mean something else.
+    version: String,
+    files: HashMap<PathBuf, (Evidence, V)>,
 }
 
-impl RecentFingerprints {
-    fn file(config_dir: &Path) -> PathBuf {
-        config_dir.join("recent-fingerprints.json")
+impl<V> Default for UnchangedFiles<V> {
+    fn default() -> Self {
+        Self {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            files: HashMap::new(),
+        }
     }
+}
 
-    pub(crate) fn load(config_dir: &Path) -> Self {
-        std::fs::read(Self::file(config_dir))
+impl<V: Serialize + DeserializeOwned> UnchangedFiles<V> {
+    pub(crate) fn load(file: &Path) -> Self {
+        std::fs::read(file)
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .filter(|stored| stored.version == env!("CARGO_PKG_VERSION"))
             .unwrap_or_default()
     }
 
-    pub(crate) fn save(&self, config_dir: &Path) {
-        if let Err(error) = persist_json_atomic(&Self::file(config_dir), self) {
-            log::debug!("Cannot keep recent fingerprints: {error:#}");
+    pub(crate) fn save(&self, file: &Path) {
+        if let Err(error) = persist_json_atomic(file, self) {
+            log::debug!("Cannot keep {}: {error:#}", file.display());
         }
     }
 
-    /// The fingerprint of `path`, if the file is still the one it was measured on.
-    pub(crate) fn get(&self, path: &Path, metadata: &Metadata) -> Option<&str> {
-        let (evidence, digest) = self.files.get(path)?;
-        (Some(evidence) == Evidence::of(metadata).as_ref()).then_some(digest.as_str())
+    /// The value for `path`, if the file is still the one it was derived from.
+    pub(crate) fn get(&self, path: &Path, metadata: &Metadata) -> Option<&V> {
+        let (evidence, value) = self.files.get(path)?;
+        (Some(evidence) == Evidence::of(metadata).as_ref()).then_some(value)
     }
 
-    /// Keep a fingerprint measured between the two observations of the file.
-    pub(crate) fn insert(
-        &mut self,
-        path: &Path,
-        before: &Metadata,
-        after: &Metadata,
-        digest: &str,
-    ) {
+    /// Keep a value derived between the two observations of the file.
+    pub(crate) fn insert(&mut self, path: &Path, before: &Metadata, after: &Metadata, value: V) {
         if let (Some(before), Some(after)) = (Evidence::of(before), Evidence::of(after)) {
             if before == after && after.settled() {
-                self.files
-                    .insert(path.to_path_buf(), (after, digest.to_string()));
+                self.files.insert(path.to_path_buf(), (after, value));
             }
         }
     }
@@ -111,7 +112,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     /// Evidence as if the file had settled long ago; ctime cannot be set from a test.
-    fn remember(store: &mut RecentFingerprints, path: &Path) {
+    fn remember(store: &mut UnchangedFiles<String>, path: &Path) {
         let evidence = Evidence::of(&fs::symlink_metadata(path).unwrap()).unwrap();
         store
             .files
@@ -123,10 +124,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("s.jsonl");
         fs::write(&path, "aaaa").unwrap();
-        let mut store = RecentFingerprints::default();
+        let mut store = UnchangedFiles::<String>::default();
         remember(&mut store, &path);
         let before = fs::symlink_metadata(&path).unwrap();
-        assert_eq!(store.get(&path, &before), Some("digest"));
+        assert_eq!(store.get(&path, &before), Some(&"digest".to_string()));
 
         std::thread::sleep(Duration::from_millis(20));
         fs::write(&path, "bbbb").unwrap();
@@ -146,7 +147,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("s.jsonl");
         fs::write(&path, "aaaa").unwrap();
-        let mut store = RecentFingerprints::default();
+        let mut store = UnchangedFiles::<String>::default();
         remember(&mut store, &path);
         let other = temp.path().join("other");
         fs::write(&other, "bbbb").unwrap();
@@ -167,8 +168,23 @@ mod tests {
             .set_modified(SystemTime::now() - Duration::from_secs(3600))
             .unwrap();
         let metadata = fs::symlink_metadata(&path).unwrap();
-        let mut store = RecentFingerprints::default();
-        store.insert(&path, &metadata, &metadata, "digest");
+        let mut store = UnchangedFiles::<String>::default();
+        store.insert(&path, &metadata, &metadata, "digest".to_string());
         assert_eq!(store.get(&path, &metadata), None);
+    }
+
+    #[test]
+    fn values_of_another_version_are_dropped() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("s.jsonl");
+        fs::write(&path, "aaaa").unwrap();
+        let file = temp.path().join("store.json");
+        let mut store = UnchangedFiles::<String>::default();
+        remember(&mut store, &path);
+        store.save(&file);
+        assert_eq!(UnchangedFiles::<String>::load(&file), store);
+        store.version = "0.0.0".to_string();
+        store.save(&file);
+        assert!(UnchangedFiles::<String>::load(&file).files.is_empty());
     }
 }

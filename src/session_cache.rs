@@ -204,23 +204,28 @@ enum CacheLoadKind {
 /// Migrate known-source legacy raw keys to canonical identities without
 /// discarding entries that cannot be proven safe to migrate.
 fn canonicalize_known_source_entries(cache: &mut SessionIndexCache) {
+    use rayon::prelude::*;
+    // Resolving every path is all the cost here, so do it in parallel. Fail-safe: entries
+    // whose path is no longer a regular non-symlink file, or cannot be canonicalized,
+    // resolve to nothing and are preserved as they are.
+    let resolved: Vec<(String, CachedEntry, Option<String>)> = std::mem::take(&mut cache.entries)
+        .into_par_iter()
+        .map(|(key, entry)| {
+            let path = Path::new(&key);
+            let canonical = KNOWN_CACHE_SOURCES
+                .contains(&entry.source.as_str())
+                .then(|| std::fs::symlink_metadata(path).ok())
+                .flatten()
+                .filter(|metadata| !metadata.file_type().is_symlink() && metadata.is_file())
+                .and_then(|_| canonical_utf8_key(path));
+            (key, entry, canonical)
+        })
+        .collect();
+
     let mut retained = HashMap::new();
     let mut candidates = Vec::new();
-
-    for (key, entry) in std::mem::take(&mut cache.entries) {
-        if !KNOWN_CACHE_SOURCES.contains(&entry.source.as_str()) {
-            retained.insert(key, entry);
-            continue;
-        }
-
-        let path = Path::new(&key);
-        let existing_regular = matches!(
-            std::fs::symlink_metadata(path),
-            Ok(metadata) if !metadata.file_type().is_symlink() && metadata.is_file()
-        );
-        let Some(canonical) = existing_regular.then(|| canonical_utf8_key(path)).flatten() else {
-            // Fail-safe: preserve known entries when the old path cannot be
-            // canonicalized or is no longer a regular non-symlink file.
+    for (key, entry, canonical) in resolved {
+        let Some(canonical) = canonical else {
             retained.insert(key, entry);
             continue;
         };

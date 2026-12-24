@@ -43,7 +43,7 @@ use crate::session_cache::{
     CacheFileState, CacheRemoval, CacheRetention, CacheUpsert, CachedEntry, FileFingerprint,
     SessionIndexCache,
 };
-use crate::recent_fingerprints::RecentFingerprints;
+use crate::unchanged_files::UnchangedFiles;
 use crate::session_diagnostics::{
     error_kind_from_error, legacy_io_warning, legacy_io_warning_from_error, ScanDiagnostics,
     ScanWarningCategory, ScanWarningErrorKind,
@@ -1023,21 +1023,51 @@ struct PrefetchedFingerprint {
     fingerprint: FileFingerprint,
 }
 
-type FingerprintPrefetch = HashMap<PathBuf, PrefetchedFingerprint>;
+/// Per-file work done in parallel ahead of the serial scan.
+#[derive(Default)]
+struct FingerprintPrefetch {
+    fingerprints: HashMap<PathBuf, PrefetchedFingerprint>,
+    /// Cache keys of the files that passed path validation. The scan validates any other
+    /// file itself, so failures are still reported there.
+    validated: HashMap<PathBuf, Option<String>>,
+}
+
+/// Validate every candidate and hash the recently modified ones.
+///
+/// Resolving paths takes several system calls per file; one file at a time that was most
+/// of what a listing cost.
+fn prefetch_candidates(source: &str, files: &[(&Path, &Path)]) -> FingerprintPrefetch {
+    use rayon::prelude::*;
+    let validated = files
+        .par_iter()
+        .filter(|(_, path)| path.extension().is_some_and(|extension| extension == "jsonl"))
+        .filter(|(root, path)| validate_regular_candidate(root, path).is_ok())
+        .map(|(_, path)| (path.to_path_buf(), canonical_utf8_key(path)))
+        .collect();
+    FingerprintPrefetch {
+        fingerprints: prefetch_recent_fingerprints(source, files.iter().map(|(_, path)| *path)),
+        validated,
+    }
+}
 
 /// Hash recently modified session files in parallel.
 ///
-/// Files inside the trust window are re-read unless [`RecentFingerprints`] proves them
+/// Files inside the trust window are re-read unless [`UnchangedFiles`] proves them
 /// unchanged; doing that one at a time dominated scan latency. State is captured before hashing; the scan only uses
 /// a result whose size and mtime still match, and re-reads the file otherwise. Errors
 /// are dropped here so the serial scan hits and reports them itself.
-fn prefetch_recent_fingerprints<'a>(paths: impl Iterator<Item = &'a Path>) -> FingerprintPrefetch {
+fn prefetch_recent_fingerprints<'a>(
+    source: &str,
+    paths: impl Iterator<Item = &'a Path>,
+) -> HashMap<PathBuf, PrefetchedFingerprint> {
     use rayon::prelude::*;
     let cutoff = fingerprint_trust_cutoff_secs();
-    let config_dir = ConfigManager::config_dir().ok();
-    let known = config_dir
+    let store = ConfigManager::config_dir()
+        .ok()
+        .map(|config_dir| config_dir.join(format!("recent-fingerprints-{source}.json")));
+    let known: UnchangedFiles<String> = store
         .as_deref()
-        .map(RecentFingerprints::load)
+        .map(UnchangedFiles::load)
         .unwrap_or_default();
     let recent: Vec<(&Path, fs::Metadata, std::time::SystemTime)> = paths
         .filter(|path| path.extension().and_then(|s| s.to_str()) == Some("jsonl"))
@@ -1065,12 +1095,12 @@ fn prefetch_recent_fingerprints<'a>(paths: impl Iterator<Item = &'a Path>) -> Fi
         .collect();
 
     // Rebuilt from this scan, so files that left the window drop out.
-    let mut kept = RecentFingerprints::default();
+    let mut kept = UnchangedFiles::default();
     for (path, before, after, _, fingerprint) in &measured {
-        kept.insert(path, before, after, &fingerprint.digest);
+        kept.insert(path, before, after, fingerprint.digest.clone());
     }
-    if let Some(config_dir) = config_dir.filter(|_| kept != known) {
-        kept.save(&config_dir);
+    if let Some(store) = store.filter(|_| kept != known) {
+        kept.save(&store);
     }
     measured
         .into_iter()
@@ -1145,7 +1175,12 @@ fn inspect_candidate_file(
         );
         return None;
     }
-    if let Err(error) = validate_regular_candidate(root, file_path) {
+    let validated = prefetched.validated.get(file_path);
+    let validation = match validated {
+        Some(_) => Ok(()),
+        None => validate_regular_candidate(root, file_path),
+    };
+    if let Err(error) = validation {
         tracker.mark_incomplete(source);
         diagnostics.files_skipped += 1;
         diagnostics.record_warning_from_error(
@@ -1199,7 +1234,9 @@ fn inspect_candidate_file(
         .metadata_ms
         .saturating_add(elapsed_millis(metadata_started));
 
-    let path_key = canonical_utf8_key(file_path);
+    let path_key = validated
+        .cloned()
+        .unwrap_or_else(|| canonical_utf8_key(file_path));
 
     // Old files whose size+mtime still match the cache reuse the stored fingerprint
     // without re-reading the file; see FINGERPRINT_TRUST_WINDOW_SECS for the rationale.
@@ -1219,6 +1256,7 @@ fn inspect_candidate_file(
 
     let fingerprint_started = Instant::now();
     let ready = prefetched
+        .fingerprints
         .get(file_path)
         .filter(|ready| ready.len == metadata.len() && ready.modified == modified)
         .map(|ready| ready.fingerprint.clone());
@@ -1434,8 +1472,9 @@ fn scan_claude_summaries_cached(
             return Ok(());
         }
     };
+    use rayon::prelude::*;
     let walked: Vec<_> = project_entries
-        .into_iter()
+        .into_par_iter()
         .filter(|project| !project.project_dir.starts_with('.'))
         .map(|project| {
             let entries: Vec<_> = WalkDir::new(&project.physical_root)
@@ -1446,11 +1485,16 @@ fn scan_claude_summaries_cached(
         })
         .collect();
     let prefetch_started = Instant::now();
-    let prefetched = prefetch_recent_fingerprints(
-        walked
-            .iter()
-            .flat_map(|(_, entries)| entries.iter().flatten().map(|entry| entry.path())),
-    );
+    let files: Vec<(&Path, &Path)> = walked
+        .iter()
+        .flat_map(|(project, entries)| {
+            entries
+                .iter()
+                .flatten()
+                .map(|entry| (project.physical_root.as_path(), entry.path()))
+        })
+        .collect();
+    let prefetched = prefetch_candidates("claude", &files);
     diagnostics.fingerprint_ms = diagnostics
         .fingerprint_ms
         .saturating_add(elapsed_millis(prefetch_started));
@@ -1638,7 +1682,19 @@ fn scan_codex_summaries_cached(
         }
     };
 
-    for entry in WalkDir::new(sessions_root).follow_links(false).into_iter() {
+    let entries: Vec<_> = WalkDir::new(sessions_root).follow_links(false).into_iter().collect();
+    let files: Vec<(&Path, &Path)> = entries
+        .iter()
+        .flatten()
+        .map(|entry| (sessions_root, entry.path()))
+        .collect();
+    let prefetch_started = Instant::now();
+    let prefetched = prefetch_candidates("codex", &files);
+    diagnostics.fingerprint_ms = diagnostics
+        .fingerprint_ms
+        .saturating_add(elapsed_millis(prefetch_started));
+
+    for entry in entries {
         if entry.is_err() {
             tracker.mark_incomplete("codex");
         }
@@ -1652,7 +1708,7 @@ fn scan_codex_summaries_cached(
             &filter,
             "codex",
             cache,
-            &FingerprintPrefetch::new(),
+            &prefetched,
             tracker,
             diagnostics,
         ) else {
@@ -1772,7 +1828,19 @@ fn scan_omp_summaries_cached(
     }
     let filter = FilterConfig::no_size_limit();
 
-    for entry in WalkDir::new(root).follow_links(false).into_iter() {
+    let entries: Vec<_> = WalkDir::new(root).follow_links(false).into_iter().collect();
+    let files: Vec<(&Path, &Path)> = entries
+        .iter()
+        .flatten()
+        .map(|entry| (root, entry.path()))
+        .collect();
+    let prefetch_started = Instant::now();
+    let prefetched = prefetch_candidates("omp", &files);
+    diagnostics.fingerprint_ms = diagnostics
+        .fingerprint_ms
+        .saturating_add(elapsed_millis(prefetch_started));
+
+    for entry in entries {
         if entry.is_err() {
             tracker.mark_incomplete("omp");
         }
@@ -1787,7 +1855,7 @@ fn scan_omp_summaries_cached(
                 &filter,
                 "omp",
                 cache,
-                &FingerprintPrefetch::new(),
+                &prefetched,
                 tracker,
                 diagnostics,
             )
@@ -6511,7 +6579,7 @@ mod tests {
             &FilterConfig::no_size_limit(),
             "claude",
             &SessionIndexCache::empty(),
-            &FingerprintPrefetch::new(),
+            &FingerprintPrefetch::default(),
             &mut tracker,
             &mut diagnostics,
         )
@@ -6536,7 +6604,7 @@ mod tests {
             &FilterConfig::no_size_limit(),
             "claude",
             &SessionIndexCache::empty(),
-            &FingerprintPrefetch::new(),
+            &FingerprintPrefetch::default(),
             &mut tracker,
             &mut diagnostics,
         );
@@ -6556,8 +6624,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.jsonl");
         fs::write(&path, "{}\n").unwrap();
-        let prefetched = prefetch_recent_fingerprints([path.as_path()].into_iter());
-        assert_eq!(prefetched.len(), 1);
+        let prefetched = FingerprintPrefetch {
+            fingerprints: prefetch_recent_fingerprints("claude", [path.as_path()].into_iter()),
+            ..Default::default()
+        };
+        assert_eq!(prefetched.fingerprints.len(), 1);
         let inspect = |prefetched: &FingerprintPrefetch| {
             inspect_candidate_file(
                 dir.path(),
@@ -6593,7 +6664,7 @@ mod tests {
             &FilterConfig::no_size_limit(),
             "claude",
             &SessionIndexCache::empty(),
-            &FingerprintPrefetch::new(),
+            &FingerprintPrefetch::default(),
             &mut tracker,
             &mut diagnostics,
         )
@@ -8128,7 +8199,7 @@ mod tests {
             &FilterConfig::no_size_limit(),
             "claude",
             &SessionIndexCache::empty(),
-            &FingerprintPrefetch::new(),
+            &FingerprintPrefetch::default(),
             &mut tracker,
             &mut diagnostics,
         )

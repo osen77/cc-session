@@ -15,7 +15,6 @@ mod onboarding;
 mod parser;
 mod path_security;
 mod project_roots;
-mod recent_fingerprints;
 mod report;
 mod scm;
 mod session_cache;
@@ -27,6 +26,7 @@ mod session_model;
 mod session_search;
 mod sync;
 mod undo;
+mod unchanged_files;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};

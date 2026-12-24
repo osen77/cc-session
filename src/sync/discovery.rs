@@ -7,10 +7,9 @@ use walkdir::WalkDir;
 
 use crate::filter::FilterConfig;
 use crate::parser::ConversationSession;
-use crate::path_security::{
-    validate_directory_root, validate_regular_candidate,
-};
+use crate::path_security::{validate_directory_root, validate_regular_candidate};
 use crate::session_diagnostics::{is_subagent_transcript, legacy_walk_entry};
+use crate::unchanged_files::UnchangedFiles;
 
 /// Threshold for warning about large conversation files (10 MB)
 pub(crate) const LARGE_FILE_WARNING_THRESHOLD: u64 = 10 * 1024 * 1024;
@@ -26,8 +25,6 @@ pub(crate) trait DiscoveredSession {
     fn session_id(&self) -> &str;
     fn file_path(&self) -> &str;
     fn message_count(&self) -> usize;
-    /// Record the version of the file this session was parsed from.
-    fn set_source(&mut self, _source: Option<SourceVersion>) {}
 }
 
 /// Version of a file that parsed without a malformed line.
@@ -41,12 +38,67 @@ pub(crate) struct SourceVersion {
 
 impl SourceVersion {
     pub(crate) fn of(path: &Path) -> Option<Self> {
-        let metadata = fs::symlink_metadata(path).ok()?;
+        Self::from_metadata(&fs::symlink_metadata(path).ok()?)
+    }
+
+    fn from_metadata(metadata: &fs::Metadata) -> Option<Self> {
         Some(Self {
             len: metadata.len(),
             modified: metadata.modified().ok()?,
         })
     }
+}
+
+/// Digest the session files at `physical` paths, naming each by its `logical` path.
+///
+/// Digests are kept in `store` below the config directory, so a file is parsed again only
+/// after it changed. Unparseable files are left out; the order of the rest is preserved.
+fn digest_files(store: &str, files: Vec<(PathBuf, PathBuf)>) -> Vec<SessionDigest> {
+    use rayon::prelude::*;
+    let store = crate::config::ConfigManager::config_dir()
+        .ok()
+        .map(|config_dir| config_dir.join(store));
+    let known: UnchangedFiles<SessionDigest> = store
+        .as_deref()
+        .map(UnchangedFiles::load)
+        .unwrap_or_default();
+    let digested: Vec<_> = files
+        .into_par_iter()
+        .filter_map(|(physical, logical)| {
+            let before = fs::symlink_metadata(&physical).ok()?;
+            let mut digest = match known.get(&physical, &before) {
+                Some(digest) => SessionDigest {
+                    source: SourceVersion::from_metadata(&before),
+                    ..digest.clone()
+                },
+                None => match parse_with_source(&physical) {
+                    Ok((session, source)) => SessionDigest {
+                        source,
+                        ..session.into()
+                    },
+                    Err(_) => {
+                        log::warn!(target: crate::logger::SCAN_DIAGNOSTICS_TARGET, "Claude session discovery skipped an unparseable file");
+                        return None;
+                    }
+                },
+            };
+            digest.file_path = logical.to_string_lossy().into_owned();
+            let after = fs::symlink_metadata(&physical).ok();
+            Some((physical, before, after, digest))
+        })
+        .collect();
+
+    let mut kept = UnchangedFiles::default();
+    for (physical, before, after, digest) in &digested {
+        // Without a source the file has malformed lines and must be looked at again.
+        if let (Some(after), Some(_)) = (after, digest.source) {
+            kept.insert(physical, before, after, SessionDigest { source: None, ..digest.clone() });
+        }
+    }
+    if let Some(store) = store.filter(|_| kept != known) {
+        kept.save(&store);
+    }
+    digested.into_iter().map(|(_, _, _, digest)| digest).collect()
 }
 
 /// Parse a session, noting the file version before reading it.
@@ -72,7 +124,7 @@ impl DiscoveredSession for ConversationSession {
 ///
 /// Holding every parsed transcript at once took more than 10 GB on a real history;
 /// only the few sessions that changed are parsed again for writing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SessionDigest {
     pub(crate) session_id: String,
     pub(crate) file_path: String,
@@ -82,6 +134,7 @@ pub(crate) struct SessionDigest {
     pub(crate) latest_timestamp: Option<String>,
     pub(crate) content_hash: String,
     /// Set when the file parsed completely, to recognize it as unchanged later.
+    #[serde(skip)]
     pub(crate) source: Option<SourceVersion>,
 }
 
@@ -109,9 +162,6 @@ impl DiscoveredSession for SessionDigest {
     }
     fn message_count(&self) -> usize {
         self.message_count
-    }
-    fn set_source(&mut self, source: Option<SourceVersion>) {
-        self.source = source;
     }
 }
 
@@ -146,28 +196,13 @@ pub(crate) fn discover_sessions(
     base_path: &Path,
     filter: &FilterConfig,
 ) -> Result<Vec<ConversationSession>> {
-    discover_sessions_as(base_path, filter)
-}
-
-/// [`discover_sessions`], converting each session as soon as it is parsed so callers
-/// that need only a digest never hold all transcripts at once.
-pub(crate) fn discover_sessions_as<T>(base_path: &Path, filter: &FilterConfig) -> Result<Vec<T>>
-where
-    T: DiscoveredSession + From<ConversationSession> + Send,
-{
-    let candidates = collect_session_candidates(base_path, filter);
-
     // Parsing dominates the cost and each file is independent; parse in parallel.
     // par_iter + collect preserves candidate order, which dedup uses to break ties.
     use rayon::prelude::*;
-    let sessions: Vec<T> = candidates
+    let sessions: Vec<ConversationSession> = collect_session_candidates(base_path, filter)
         .par_iter()
-        .filter_map(|path| match parse_with_source(path) {
-            Ok((session, source)) => {
-                let mut session = T::from(session);
-                session.set_source(source);
-                Some(session)
-            }
+        .filter_map(|path| match ConversationSession::from_file(path) {
+            Ok(session) => Some(session),
             Err(_) => {
                 log::warn!(target: crate::logger::SCAN_DIAGNOSTICS_TARGET, "legacy Claude session discovery skipped an unparseable file");
                 None
@@ -177,15 +212,24 @@ where
     Ok(dedup_sessions(sessions))
 }
 
+/// Digests of the sessions in the sync repository, one per session ID.
+pub(crate) fn discover_repo_digests(
+    base_path: &Path,
+    filter: &FilterConfig,
+) -> Result<Vec<SessionDigest>> {
+    let files = collect_session_candidates(base_path, filter)
+        .into_iter()
+        .map(|path| (path.clone(), path))
+        .collect();
+    Ok(dedup_sessions(digest_files("digests-repo.json", files)))
+}
+
 /// Claude-only discovery: mappings never authorize paths in the sync repository.
-pub(crate) fn discover_local_sessions_in_roots<T>(
+pub(crate) fn discover_local_digests(
     roots: &[crate::project_roots::ResolvedProjectRoot],
     filter: &FilterConfig,
     strict: bool,
-) -> Result<Vec<T>>
-where
-    T: DiscoveredSession + From<ConversationSession> + Send,
-{
+) -> Result<Vec<SessionDigest>> {
     let mut candidates = Vec::new();
     for root in roots {
         for entry in WalkDir::new(&root.physical_root).follow_links(false) {
@@ -209,44 +253,29 @@ where
         }
     }
 
+    if !strict {
+        return Ok(dedup_sessions(digest_files("digests-local.json", candidates)));
+    }
+
+    // Unattended runs upload only what they read completely just now.
     use rayon::prelude::*;
     let started = std::time::Instant::now();
     let parsed = candidates
         .into_par_iter()
         .map(|(physical, logical)| {
             let bytes = fs::metadata(&physical).map(|metadata| metadata.len()).unwrap_or(0);
-            let parsed = if strict {
-                ConversationSession::from_stable_snapshot(&physical).map(|session| (session, None))
-            } else {
-                parse_with_source(&physical)
-            };
-            match parsed {
-                Ok((mut session, source)) => {
-                    // Logical identity is stable across disk moves; consumers resolve before I/O.
-                    session.file_path = logical.to_string_lossy().into_owned();
-                    let mut session = T::from(session);
-                    session.set_source(source);
-                    Ok(Some((session, bytes)))
-                }
-                Err(error) if strict => Err(error),
-                Err(_) => Ok(None),
-            }
+            let mut digest = SessionDigest::from(ConversationSession::from_stable_snapshot(&physical)?);
+            // Logical identity is stable across disk moves; consumers resolve before I/O.
+            digest.file_path = logical.to_string_lossy().into_owned();
+            Ok((digest, bytes))
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut total_bytes = 0;
-    let sessions: Vec<T> = parsed
-        .into_iter()
-        .flatten()
-        .map(|(session, bytes)| {
-            super::push_diagnostics::parsed();
-            total_bytes += bytes;
-            session
-        })
-        .collect();
-    if strict {
-        super::push_diagnostics::snapshot(total_bytes, started.elapsed());
-    }
-    Ok(dedup_sessions(sessions))
+    parsed.iter().for_each(|_| super::push_diagnostics::parsed()); // counted per thread
+    super::push_diagnostics::snapshot(
+        parsed.iter().map(|(_, bytes)| bytes).sum(),
+        started.elapsed(),
+    );
+    Ok(dedup_sessions(parsed.into_iter().map(|(digest, _)| digest)))
 }
 
 /// Walk `base_path` and return the validated `.jsonl` candidates, applying the
@@ -644,6 +673,47 @@ pub fn list_memory_files(memory_dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kept digests must never hide a change, and must equal what parsing yields.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn kept_digests_are_reused_only_for_unchanged_complete_files() {
+        let temp = tempdir().unwrap();
+        let previous = std::env::var_os(crate::config::CONFIG_DIR_ENV);
+        std::env::set_var(crate::config::CONFIG_DIR_ENV, temp.path());
+        let entry = |id: &str, parent: &str| {
+            format!("{{\"type\":\"user\",\"uuid\":\"{id}\",\"parentUuid\":{parent},\"sessionId\":\"s\",\"cwd\":\"/w/app\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"{id}\"}}}}\n")
+        };
+        let good = temp.path().join("s.jsonl");
+        let damaged = temp.path().join("damaged.jsonl");
+        fs::write(&good, entry("a", "null")).unwrap();
+        fs::write(&damaged, entry("b", "null") + "{broken\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(4100));
+
+        let store = temp.path().join("digests-test.json");
+        let run = || {
+            let files = [&good, &damaged].map(|file| (file.clone(), file.clone()));
+            digest_files("digests-test.json", files.to_vec())
+        };
+        let parsed = run();
+        let kept = UnchangedFiles::<SessionDigest>::load(&store);
+        assert!(kept.get(&good, &fs::symlink_metadata(&good).unwrap()).is_some());
+        assert!(kept.get(&damaged, &fs::symlink_metadata(&damaged).unwrap()).is_none());
+        assert_eq!(run(), parsed);
+
+        let mut file = fs::OpenOptions::new().append(true).open(&good).unwrap();
+        file.write_all(entry("c", "\"a\"").as_bytes()).unwrap();
+        drop(file);
+        let changed = run();
+        match previous {
+            Some(value) => std::env::set_var(crate::config::CONFIG_DIR_ENV, value),
+            None => std::env::remove_var(crate::config::CONFIG_DIR_ENV),
+        }
+        assert_eq!(changed[0].message_count, 2);
+        assert_ne!(changed[0].content_hash, parsed[0].content_hash);
+        assert_eq!(changed[1], parsed[1]);
+    }
 
     #[test]
     fn same_named_projects_are_told_apart_by_cwd_then_by_directory() {

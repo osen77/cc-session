@@ -9,7 +9,7 @@ use crate::scm;
 
 use super::discovery::{
     claude_projects_dir, count_unique_sessions, count_unique_sessions_in_roots,
-    discover_local_sessions_in_roots, SessionDigest,
+    discover_local_digests, SessionDigest,
 };
 use super::state::SyncState;
 
@@ -169,7 +169,7 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
         println!();
         println!("{}", "本地会话文件:".bold());
         let local_sessions: Vec<SessionDigest> =
-            discover_local_sessions_in_roots(&local_roots, &filter, false)?;
+            discover_local_digests(&local_roots, &filter, false)?;
         for session in local_sessions.iter().take(20) {
             let relative = Path::new(&session.file_path)
                 .strip_prefix(&claude_dir)

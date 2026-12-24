@@ -171,7 +171,7 @@ fn clear_pending_suppression_after_outcome(
 }
 
 use super::discovery::{
-    claude_projects_dir, discover_sessions_as, pick_local_project, warn_large_files, SessionDigest, SourceVersion,
+    claude_projects_dir, discover_repo_digests, pick_local_project, warn_large_files, SessionDigest, SourceVersion,
 };
 use super::memory::{Changed, MemoryVersions};
 use super::state::SyncState;
@@ -629,7 +629,7 @@ pub fn pull_history(
     // Discover local sessions.
     println!("  {} local sessions...", "Discovering".cyan());
     let local_sessions: Vec<SessionDigest> =
-        super::discovery::discover_local_sessions_in_roots(&roots, &filter, false)?;
+        super::discovery::discover_local_digests(&roots, &filter, false)?;
     println!(
         "  {} {} local sessions",
         "Found".green(),
@@ -643,7 +643,7 @@ pub fn pull_history(
     validate_sync_projects_root(&state.sync_repo_path, &remote_projects_dir)?;
     println!("  {} remote sessions...", "Discovering".cyan());
     let mut discovered_remote_sessions: Vec<SessionDigest> =
-        discover_sessions_as(&remote_projects_dir, &filter)?;
+        discover_repo_digests(&remote_projects_dir, &filter)?;
     if let Ok(registry) = &tombstones {
         // Files of deleted sessions can linger in the repository. Bringing them back
         // would only have them deleted again by the next pull.

@@ -24,7 +24,7 @@ use crate::BINARY_NAME;
 
 use super::discovery::{
     check_directory_names, check_directory_structure_consistency, claude_projects_dir,
-    discover_sessions_as, SessionDigest,
+    discover_repo_digests, SessionDigest,
 };
 use super::memory::{Changed, MemoryVersions};
 use super::pull_guard::PullGuardRegistry;
@@ -698,7 +698,7 @@ pub fn push_history(
         }
         // Read all local sessions before any repository mutation, including LFS setup.
         let discovery_stage = super::push_diagnostics::Stage::start("discovery_snapshot");
-        let sessions: Vec<SessionDigest> = super::discovery::discover_local_sessions_in_roots(roots.roots(), &filter, scheduled)?;
+        let sessions: Vec<SessionDigest> = super::discovery::discover_local_digests(roots.roots(), &filter, scheduled)?;
         drop(discovery_stage);
         let routing_stage = super::push_diagnostics::Stage::start("session_routing");
         // Mapping from local project dir -> sync repo project dir (for memory sync)
@@ -887,7 +887,7 @@ pub fn push_history(
         }
         drop(setup_stage);
         let existing_stage = super::push_diagnostics::Stage::start("existing_discovery");
-        let existing_sessions: Vec<SessionDigest> = discover_sessions_as(&projects_dir, &filter)?;
+        let existing_sessions: Vec<SessionDigest> = discover_repo_digests(&projects_dir, &filter)?;
         let existing_map: HashMap<_, _> = existing_sessions
             .iter()
             .map(|s| (s.session_id.clone(), s))
