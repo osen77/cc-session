@@ -201,6 +201,24 @@ impl GitScm {
             .with_context(|| format!("Failed to run 'git {}'", args.join(" ")))
     }
 
+    /// Blob IDs `path` has had, newest first.
+    fn past_blobs(&self, path: &str) -> Result<Vec<String>> {
+        if !self.git_succeeds(&["rev-parse", "--verify", "--quiet", "HEAD"]) {
+            return Ok(Vec::new());
+        }
+        // Lines read ":<mode> <mode> <old id> <new id> <status>\t<path>".
+        let pathspec = format!(":(literal){path}");
+        let log = self.run_git(&[
+            "log", "--format=", "--raw", "--no-abbrev", "--no-renames", "--", &pathspec,
+        ])?;
+        Ok(log
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(3))
+            .filter(|id| id.bytes().any(|byte| byte != b'0'))
+            .map(str::to_string)
+            .collect())
+    }
+
     fn git_dir(&self) -> Result<PathBuf> {
         Ok(PathBuf::from(
             self.run_git(&["rev-parse", "--absolute-git-dir"])?,
@@ -377,15 +395,62 @@ impl Scm for GitScm {
         anyhow::ensure!(output.status.success(), "git hash-object failed");
         let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
-        if !self.git_succeeds(&["rev-parse", "--verify", "--quiet", "HEAD"]) {
-            return Ok(false);
+        Ok(self.past_blobs(path)?.contains(&id))
+    }
+
+    fn past_contents(&self, path: &str) -> Result<Vec<Vec<u8>>> {
+        self.past_blobs(path)?
+            .iter()
+            .map(|id| {
+                let output = self.run_git_output(&["cat-file", "blob", id])?;
+                anyhow::ensure!(output.status.success(), "cannot read {id} of {path}");
+                Ok(output.stdout)
+            })
+            .collect()
+    }
+
+    fn merge_text(&self, base: &[u8], ours: &[u8], theirs: &[u8]) -> Result<Option<Vec<u8>>> {
+        const MARKER: usize = 40;
+        let dir = tempfile::tempdir()?;
+        for (name, content) in [("ours", ours), ("base", base), ("theirs", theirs)] {
+            let mut content = content.to_vec();
+            // Without it, adding a line would count as changing the last one.
+            if content.last().is_some_and(|byte| *byte != b'\n') {
+                content.push(b'\n');
+            }
+            std::fs::write(dir.path().join(name), content)?;
         }
-        // Lines read ":<mode> <mode> <old id> <new id> <status>\t<path>".
-        let pathspec = format!(":(literal){path}");
-        let log = self.run_git(&[
-            "log", "--format=", "--raw", "--no-abbrev", "--no-renames", "--", &pathspec,
-        ])?;
-        Ok(log.split_whitespace().any(|field| field == id))
+        let merge = |mode: &str| -> Result<(i32, Vec<u8>)> {
+            let output = Command::new("git")
+                .args(["merge-file", "-p", mode, &format!("--marker-size={MARKER}")])
+                .args(["ours", "base", "theirs"])
+                .current_dir(dir.path())
+                .output()
+                .context("Failed to run 'git merge-file'")?;
+            // The exit code is the number of conflicts, or above 127 on failure.
+            let code = output.status.code().unwrap_or(255);
+            Ok((code, output.stdout))
+        };
+        let (conflicts, merged) = merge("--diff3")?;
+        match conflicts {
+            0 => return Ok(Some(merged)),
+            1..=127 => {}
+            _ => return Ok(None), // binary, for example
+        }
+        // Union only pure additions: elsewhere it would keep two versions of one line.
+        let (base_marker, end_marker) = (vec![b'|'; MARKER], vec![b'='; MARKER]);
+        let mut in_base = false;
+        for line in merged.split(|byte| *byte == b'\n') {
+            if line.starts_with(&base_marker) {
+                in_base = true;
+            } else if line.starts_with(&end_marker) {
+                in_base = false;
+            } else if in_base {
+                return Ok(None);
+            }
+        }
+        let (code, merged) = merge("--union")?;
+        Ok((code == 0).then_some(merged))
     }
 
     fn sparse(&self) -> Option<&dyn SparseCheckout> {
@@ -407,6 +472,29 @@ mod tests {
 
         // Verify we can open the initialized repo
         let _reopened = GitScm::open(temp.path()).unwrap();
+    }
+
+    #[test]
+    fn merge_text_keeps_both_edits_or_declines() {
+        let temp = tempfile::tempdir().unwrap();
+        let git = GitScm::init(temp.path()).unwrap();
+        let merge = |base: &str, ours: &str, theirs: &str| {
+            git.merge_text(base.as_bytes(), ours.as_bytes(), theirs.as_bytes())
+                .unwrap()
+                .map(|merged| String::from_utf8(merged).unwrap())
+        };
+        // Different places; the same place, also without a final newline.
+        let base = "one\ntwo\nthree\nfour\n";
+        assert_eq!(
+            merge(base, "ONE\ntwo\nthree\nfour\n", "one\ntwo\nthree\nFOUR\n").unwrap(),
+            "ONE\ntwo\nthree\nFOUR\n"
+        );
+        assert_eq!(merge("a", "a\nb", "a\nc").unwrap(), "a\nb\nc\n");
+        // The same line changed twice, and one side deleting what the other changed.
+        assert_eq!(merge("a\n", "b\n", "c\n"), None);
+        assert_eq!(merge("a\nx\n", "a\n", "a\ny\n"), None);
+        // Separator lines in the text are not conflict markers.
+        assert_eq!(merge("=======\n", "=======\nb\n", "=======\nc\n").unwrap(), "=======\nb\nc\n");
     }
 
     #[test]

@@ -344,6 +344,8 @@ fn continued_after(session: &Path, deleted_at: &str) -> bool {
 #[derive(Debug, Default)]
 struct MemoryPull {
     projects: Vec<String>,
+    /// Edited on both sides and combined.
+    merged: Vec<PathBuf>,
     /// Edited both here and on another device since the last sync; kept as they are here.
     conflicts: Vec<PathBuf>,
 }
@@ -484,8 +486,22 @@ fn sync_auto_memory_from_remote(
                 }
                 Changed::Local => {}
                 Changed::Both => {
+                    let local = fs::read(&destination)?;
+                    let merged = versions
+                        .merge(&shared, &local, &content)
+                        .unwrap_or_else(|error| {
+                            log::warn!("Cannot merge {}: {error:#}", shared.display());
+                            None
+                        });
+                    // The next push sends whatever this device now has.
                     versions.agree(&shared, &content);
-                    pulled.conflicts.push(shared);
+                    match merged {
+                        Some(merged) if fs::read(&destination)? == local => {
+                            fs::write(&destination, merged)?;
+                            pulled.merged.push(shared);
+                        }
+                        _ => pulled.conflicts.push(shared),
+                    }
                 }
             }
         }
@@ -1782,9 +1798,12 @@ pub fn pull_history(
             &mut versions,
         )?;
         versions.save()?;
+        for path in &pulled.merged {
+            println!("  {} {} 在两台设备上都改过，已合并", "✓".green(), path.display());
+        }
         for path in &pulled.conflicts {
             println!(
-                "  {} {} 在两台设备上都改过，保留本机版本；另一份可在同步仓库的 git 历史里找到",
+                "  {} {} 在两台设备上改了同一处，保留本机版本；另一份可在同步仓库的 git 历史里找到",
                 "!".yellow(),
                 path.display()
             );

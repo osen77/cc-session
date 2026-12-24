@@ -105,6 +105,24 @@ impl<'a> MemoryVersions<'a> {
         })
     }
 
+    /// Combine edits of both sides, if they do not contradict each other.
+    pub(crate) fn merge(
+        &self,
+        relative: &Path,
+        local: &[u8],
+        repository: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        let (Some(repo), Some(agreed)) = (self.repo, self.agreed.files.get(&key(relative))) else {
+            return Ok(None);
+        };
+        let path = format!("{}/{}", self.projects_dir, key(relative));
+        let past = repo.past_contents(&path)?;
+        match past.iter().find(|content| *agreed == hash(content)) {
+            Some(base) => repo.merge_text(base, local, repository),
+            None => Ok(None),
+        }
+    }
+
     /// Whether the file existed here at the last sync, with this content if given.
     pub(crate) fn had(&self, relative: &Path, content: Option<&[u8]>) -> bool {
         self.agreed

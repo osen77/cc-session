@@ -73,7 +73,7 @@ use crate::sync::SyncState;
 mod clean;
 mod ignore;
 mod search;
-pub use clean::{handle_session_clean, CleanOptions};
+pub use clean::{handle_repo_subagents_clean, handle_session_clean, CleanOptions};
 pub use ignore::handle_session_ignore;
 pub use search::handle_session_search;
 use search::*;

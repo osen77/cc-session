@@ -812,6 +812,72 @@ fn print_outcome(outcome: &CleanOutcome, recycle: &Path) {
     }
 }
 
+/// Handle `ccs session clean --repo-subagents`.
+///
+/// Subagent transcripts used to be pushed under their parent's session ID. They are not
+/// synced any more, so the copies only take up space on every device.
+pub fn handle_repo_subagents_clean(dry_run: bool, yes: bool) -> Result<()> {
+    let state = SyncState::load().context("没有可用的同步仓库")?;
+    let filter = FilterConfig::load()?;
+    let _lock = match RepoLock::acquire(&state.sync_repo_path)? {
+        RepoLockOutcome::Acquired(lock) => lock,
+        RepoLockOutcome::Busy => bail!("另一个同步正在进行，请稍后重试"),
+    };
+    let repo = scm::open(&state.sync_repo_path)?;
+    if crate::sync::scope::is_partial_checkout(repo.as_ref())? {
+        bail!("这台设备只检出了部分项目，请在同步全部项目的设备上运行");
+    }
+    let projects = state.sync_repo_path.join(&filter.sync_subdirectory);
+    let projects = validate_sync_projects_root(&state.sync_repo_path, &projects)?;
+
+    let mut files = Vec::new();
+    let mut bytes = 0;
+    for entry in walkdir::WalkDir::new(&projects).follow_links(false) {
+        let entry = entry?;
+        let relative = entry.path().strip_prefix(&projects)?;
+        if entry.file_type().is_file()
+            && relative.extension().is_some_and(|extension| extension == "jsonl")
+            && crate::session_diagnostics::is_subagent_transcript(relative)
+        {
+            bytes += entry.metadata()?.len();
+            files.push(entry.into_path());
+        }
+    }
+    if files.is_empty() {
+        println!("同步仓库里没有子代理记录。");
+        return Ok(());
+    }
+    println!("同步仓库里有 {} 个子代理记录，{}。", files.len(), format_bytes(bytes));
+    if dry_run {
+        return Ok(());
+    }
+    if !yes {
+        let terminal = atty::is(atty::Stream::Stdin) && atty::is(atty::Stream::Stdout);
+        if !terminal {
+            println!("以上为预览，没有改动任何文件。加 --yes 删除。");
+            return Ok(());
+        }
+        let confirmed = Confirm::new("从同步仓库删除？本机文件不动，git 历史仍保留。")
+            .with_default(false)
+            .prompt_skippable()?;
+        if confirmed != Some(true) {
+            println!("已取消，没有改动。");
+            return Ok(());
+        }
+    }
+    if repo.has_changes()? {
+        bail!("同步仓库里有未提交的改动，没有删除任何文件；请先运行 `ccs push`");
+    }
+    for file in &files {
+        validate_regular_candidate(&projects, file)?;
+        fs::remove_file(file).with_context(|| format!("remove {}", file.display()))?;
+    }
+    repo.stage_all()?;
+    repo.commit(&format!("cleanup: {} subagent transcripts", files.len()))?;
+    println!("{} 已删除并提交到本地同步仓库，下次推送后生效", "✓".green());
+    Ok(())
+}
+
 /// Handle `ccs session clean`.
 pub fn handle_session_clean(source: SessionSourceFilter, options: CleanOptions) -> Result<()> {
     if source == SessionSourceFilter::Agy {

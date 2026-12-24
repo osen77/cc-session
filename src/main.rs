@@ -713,6 +713,11 @@ enum SessionAction {
         #[arg(long)]
         remote: bool,
 
+        /// Remove subagent transcripts that older versions copied into the sync repository;
+        /// local files are not touched
+        #[arg(long, conflicts_with_all = ["project", "remote", "json"])]
+        repo_subagents: bool,
+
         /// Output JSON; only a preview unless --yes is given
         #[arg(long)]
         json: bool,
@@ -1464,8 +1469,12 @@ fn main() -> Result<()> {
                     dry_run,
                     yes,
                     remote,
+                    repo_subagents,
                     json,
                 }) => {
+                    if repo_subagents {
+                        return handle_repo_subagents_clean(dry_run, yes);
+                    }
                     let options = CleanOptions {
                         project: clean_project.or(project),
                         dry_run,

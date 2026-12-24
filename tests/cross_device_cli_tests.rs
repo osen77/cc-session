@@ -124,6 +124,54 @@ fn memory_edited_on_both_devices_keeps_the_local_edit_and_says_so() {
     );
 }
 
+#[test]
+fn memory_lines_added_on_both_devices_are_all_kept() {
+    let world = World::new();
+    let (main, laptop) = two(&world);
+    write_memory(&laptop, "note.md", "v1\nfrom laptop\n");
+    laptop.ok(&["sync"]);
+    write_memory(&main, "note.md", "v1\nfrom main\n");
+    let output = main.ok(&["sync"]);
+    assert!(output.contains("已合并"), "{output}");
+    laptop.ok(&["sync"]);
+    for device in [&main, &laptop] {
+        assert_eq!(
+            read_memory(device, "note.md"),
+            "v1\nfrom main\nfrom laptop\n"
+        );
+    }
+}
+
+#[test]
+fn leftover_subagent_transcripts_are_removed_only_from_the_repository() {
+    let world = World::new();
+    let (main, laptop) = two(&world);
+    let local = main.local_dir("alpha").join("agent-old.jsonl");
+    fs::write(&local, "{}\n").unwrap();
+    let project = main.repo.join("projects/alpha");
+    fs::create_dir_all(project.join("alpha-1/subagents")).unwrap();
+    fs::write(project.join("agent-old.jsonl"), "{}\n").unwrap();
+    fs::write(project.join("alpha-1/subagents/agent-new.jsonl"), "{}\n").unwrap();
+    let clean = ["session", "clean", "--repo-subagents"];
+
+    // Uncommitted changes must not end up in the cleanup commit.
+    let output = main.fails(&[&clean[..], &["--yes"]].concat());
+    assert!(output.contains("未提交"), "{output}");
+    world.git(&main.repo, &["add", "-A"]);
+    world.git(&main.repo, &["commit", "-qm", "old version"]);
+
+    assert!(main.ok(&clean).contains("2 个"));
+    assert!(project.join("agent-old.jsonl").exists());
+    main.ok(&[&clean[..], &["--yes"]].concat());
+    main.ok(&["sync"]);
+    let files = world.remote_files();
+    assert!(!files.iter().any(|file| file.contains("agent-")), "{files:?}");
+    assert!(files.contains("projects/alpha/alpha-1.jsonl"));
+    assert!(local.exists());
+    laptop.ok(&["sync"]);
+    assert!(laptop.local_dir("alpha").join("alpha-1.jsonl").exists());
+}
+
 fn delete_in_registry(world: &World, device: &Device<'_>, id: &str, deleted_at: &str) {
     let registry = device.repo.join(".ccs");
     fs::create_dir_all(&registry).unwrap();

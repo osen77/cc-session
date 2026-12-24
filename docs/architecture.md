@@ -121,7 +121,7 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 本机根目录一律经 `project_roots::enumerate` 取 `physical_root`。对 `~/.claude/projects` 直接调 `validate_directory_root` 会在外置盘（软链根）上失败。
 - `PullIncomplete` 只表示合并没做完。被本机过滤排除、同名项目无法定位的会话写入 pull-guard 但不算失败；后者本机没有副本，不存在被覆盖的可能。
 - 墓碑：最后一条消息晚于 `deleted_at` 的本机会话保留；仓库里残留的已删会话不再拉回。`session restore` 必须先撤销墓碑，否则下一次 pull 会再删一遍。
-- memory：`{config_dir}/memory-sync.json` 记录双方上次一致的哈希。没有记录时用 `Scm::was_committed` 查该内容是否出现在 git 历史里，出现过就是旧版。push 只删除本机曾经同步过的文件。双方都改时，push 不写，由 pull 保留本机版本、提示并登记。
+- memory：`{config_dir}/memory-sync.json` 记录双方上次一致的哈希。没有记录时用 `Scm::was_committed` 查该内容是否出现在 git 历史里，出现过就是旧版。push 只删除本机曾经同步过的文件。双方都改时，push 不写，由 pull 从 git 历史取回上次一致的内容做三方合并（`Scm::merge_text`）；同处纯新增的行全部保留，改了同一行则保留本机版本并提示。
 - 合并对没有 UUID 的重复行按出现次数匹配，不能用集合去重，否则活跃会话每次 pull 都会产生 `-conflict-` 副本。
 
 ## 单元测试与调试清单

@@ -152,6 +152,17 @@ pub trait Scm: Send + Sync {
         Ok(true)
     }
 
+    /// Every committed content of `path`, newest first. Empty where unsupported.
+    fn past_contents(&self, _path: &str) -> Result<Vec<Vec<u8>>> {
+        Ok(Vec::new())
+    }
+
+    /// Merge two edits of the text `base`. `None` when both changed the same lines or
+    /// the backend cannot merge. Lines both sides added in one place are all kept.
+    fn merge_text(&self, _base: &[u8], _ours: &[u8], _theirs: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
     /// Partial working-tree support, or `None` when the backend has none.
     fn sparse(&self) -> Option<&dyn SparseCheckout> {
         None
