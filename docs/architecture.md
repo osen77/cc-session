@@ -83,7 +83,8 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 
 ### 4. 自动同步 (`handlers/automate.rs`, `hooks.rs`, `wrapper.rs`)
 - Hooks 写入 `~/.claude/settings.json`：`SessionStart`（仅 `Known(1)`、`source=startup` 且 5 分钟 cooldown 外才 pull，其余 fail closed）、`Stop`（后台节流 5 分钟 push，连败 3 次下一轮提示）、`UserPromptSubmit`（检测新项目拉取）。
-- Wrapper：`claude-sync` 包装脚本（与 `ccs` 同目录），启动前自动 `ccs pull`。
+- `ccs automate` 和 `setup` 三选一：hooks、定时推送（仅 macOS）、手动；选 hooks 会解除 `hooks disable` 的暂停。
+- Wrapper：旧的 `claude-sync` 启动脚本，不再默认安装，只由 `ccs wrapper` 管理；可能有别名指向它，不能擅自删除。
 - 状态文件（位于 `config_dir`）：`push-hook.lock`、`push-hook-state.json`、`push-hook.stamp`、`last-session-pull.lock`、`last-session-pull`；调试日志 `~/Library/Application Support/claude-code-sync/hook-debug.log`。
 
 ### 5. 配置同步 (`handlers/config_sync.rs`, `platform_filter.rs`)

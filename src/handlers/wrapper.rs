@@ -293,16 +293,3 @@ pub fn is_wrapper_installed() -> Result<bool> {
         Ok(get_windows_bat_wrapper_path()?.exists() || get_windows_ps1_wrapper_path()?.exists())
     }
 }
-
-/// Get the primary wrapper path (for display purposes)
-pub fn get_wrapper_path() -> Result<PathBuf> {
-    #[cfg(unix)]
-    {
-        get_unix_wrapper_path()
-    }
-
-    #[cfg(windows)]
-    {
-        get_windows_bat_wrapper_path()
-    }
-}

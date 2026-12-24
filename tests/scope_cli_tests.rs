@@ -95,13 +95,14 @@ fn setup_applies_the_chosen_filters_to_the_first_sync() {
             ("排除多少天前的对话", ENTER),
             ("是否同步配置文件", "n\r"),
             ("是否立即同步", "y\r"),
-            ("是否配置自动同步", "n\r"),
+            ("同步方式:", "手动\r"),
         ],
     );
     assert!(success, "{text}");
     let files = world.remote_files();
     assert!(files.contains("projects/beta/beta-new.jsonl"), "{text}");
     assert!(!files.contains("projects/beta/beta-old.jsonl"), "{text}");
+    assert!(!laptop.has_hooks(), "{text}");
 }
 
 // ---------------------------------------------------------------------------
@@ -146,11 +147,12 @@ fn setup_clones_only_the_chosen_projects() {
             ("是否排除旧对话", "n\r"),
             ("是否同步配置文件", "n\r"),
             ("是否立即同步", "y\r"),
-            ("是否配置自动同步", "n\r"),
+            ("同步方式:", ENTER),
         ],
     );
     assert!(success, "{text}");
     assert!(text.contains("本机已有，始终包含"), "{text}");
+    assert!(laptop.has_hooks(), "{text}");
     assert_eq!(laptop.checked_out(), names(&["alpha", "beta"]));
     assert_eq!(laptop.missing_blobs(), 4, "gamma and 中文项目 stay remote");
     let config = laptop.config_text();

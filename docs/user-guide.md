@@ -138,7 +138,7 @@ ccs setup
 5. 设置过滤选项（排除附件、旧对话）
 6. 配置跨设备配置同步
 7. 可选执行首次同步，按上面的选择进行
-8. 配置自动同步（推荐）- 启动时自动拉取，退出时自动推送
+8. 配置自动同步（推荐）- 打开 Claude Code 时拉取，每轮对话后推送
 
 ### 大文件过滤与 pull 保护
 
@@ -275,45 +275,21 @@ ccs pull
 
 自动同步可以免去手动执行 `push`/`pull` 的麻烦。
 
-### 配置方式
+### 选择同步方式
 
-**方式一：通过 setup 向导（新用户推荐）**
+`ccs setup` 最后会询问，之后随时可以用 `ccs automate` 更改：
 
-```bash
-ccs setup
-```
+| 方式 | 行为 |
+|------|------|
+| 跟随 Claude Code（推荐） | 打开 Claude Code 时拉取，每轮对话后在后台推送。照常用 `claude` 启动 |
+| 每天定时推送（仅 macOS） | 到点自动推送；拉取需手动运行 `ccs pull` |
+| 手动同步 | 需要时运行 `ccs sync` |
 
-向导最后会询问是否配置自动同步，选择"是"即可一键完成所有配置。
+在脚本等非终端环境运行 `ccs automate` 时，直接启用“跟随 Claude Code”。
 
-**方式二：单独配置（已完成 setup 的用户）**
+用 `claude --resume` 恢复会话时不会先拉取。要接着另一台设备上的会话，先运行 `ccs pull`。
 
-```bash
-ccs automate
-```
-
-此命令会：
-1. 安装 Claude Code Hooks（退出时自动推送）
-2. 创建启动包装脚本（启动时自动拉取）
-
-### 使用方式
-
-配置完成后，使用 `claude-sync` 替代 `claude` 启动 Claude Code：
-
-```bash
-# 使用包装脚本启动（推荐）
-claude-sync
-
-# 或添加别名到 shell 配置文件（~/.bashrc 或 ~/.zshrc）
-alias claude='claude-sync'
-```
-
-### 自动同步流程
-
-```
-启动时: claude-sync → 自动 pull → 启动 Claude Code
-使用中: 检测新项目 → 自动 pull 该项目历史
-每轮对话结束: Stop Hook → 后台节流推送
-```
+旧版安装的 `claude-sync` 启动脚本不再需要：先去掉指向它的别名，再运行 `ccs wrapper uninstall`。
 
 ### 管理命令
 
@@ -330,7 +306,7 @@ ccs hooks uninstall        # 卸载 hooks
 ccs hooks show             # 查看状态
 ccs hooks check [--quiet]  # 检查 hook 配置是否与当前版本一致（漂移检测）
 
-# 单独管理包装脚本
+# 单独管理旧的启动脚本（可选）
 ccs wrapper install    # 创建 claude-sync
 ccs wrapper uninstall  # 删除 claude-sync
 ccs wrapper show       # 查看状态
@@ -797,7 +773,7 @@ ccs unlock-delete --off           # 提前关闭
 | `ccs push` | 推送本地更新 |
 | `ccs status` | 查看同步状态 |
 | `ccs scope` | 选择这台设备同步哪些项目 |
-| `ccs automate` | 配置自动同步 |
+| `ccs automate` | 选择同步方式 |
 | `ccs session` | 交互式会话管理 |
 | `ccs session list` | 列出所有会话 |
 | `ccs session show <id>` | 查看会话详情 |
@@ -1033,7 +1009,7 @@ ccs uninstall --force
 
 卸载会清理：
 1. Claude Code hooks（从 `~/.claude/settings.json` 移除）
-2. 启动包装脚本（`claude-sync`）
+2. 旧的启动脚本（`claude-sync`，如果装过）
 3. 配置目录（state.json、config.toml、日志等）
 4. 同步仓库（需单独确认，可能包含未推送的对话历史）
 5. ccs 二进制本身（需单独确认）

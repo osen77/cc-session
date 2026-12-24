@@ -478,6 +478,11 @@ pub fn set(daily: Option<&str>, every_hours: Option<&str>) -> Result<()> {
     ScheduleManager::current()?.set(rule, &mut SystemLaunchctl)
 }
 
+/// The configured rule, if any.
+pub(crate) fn current() -> Result<Option<ScheduleConfig>> {
+    ScheduleManager::current()?.load()
+}
+
 pub fn enable() -> Result<()> {
     ScheduleManager::current()?.set_enabled(true, &mut SystemLaunchctl)
 }

@@ -1,178 +1,169 @@
-//! One-click automation setup
+//! `ccs automate`: choose how this device keeps itself in sync.
 //!
-//! This module provides a simple command to set up automatic synchronization
-//! for Claude Code conversations.
+//! Claude Code hooks cover both directions, so `claude` is started as usual. The older
+//! `claude-sync` wrapper remains available through `ccs wrapper` but is never required.
 
 use anyhow::Result;
 use colored::Colorize;
+use inquire::validator::Validation;
+use inquire::{InquireError, Select, Text};
 
 use crate::BINARY_NAME;
 
-use super::hooks::{are_hooks_installed, handle_hooks_install, handle_hooks_uninstall};
-use super::wrapper::{
-    get_wrapper_path, handle_wrapper_install, handle_wrapper_uninstall, is_wrapper_installed,
+use super::hooks::{
+    are_hooks_installed, handle_hooks_install, handle_hooks_runtime, handle_hooks_uninstall,
+    runtime_hooks_enabled,
 };
+use super::schedule::{self, ScheduleRule};
+use super::wrapper::{handle_wrapper_uninstall, is_wrapper_installed};
 
-/// Set up automatic synchronization (one-click setup)
+const DEFAULT_PUSH_TIME: &str = "12:00";
+
+/// How a device is kept in sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncMethod {
+    Hooks,
+    Scheduled,
+    Manual,
+}
+
+impl std::fmt::Display for SyncMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Hooks => "跟随 Claude Code（推荐）- 打开时拉取，每轮对话后推送",
+            Self::Scheduled => "每天定时推送 - 拉取需手动运行",
+            Self::Manual => "手动同步",
+        })
+    }
+}
+
+impl SyncMethod {
+    /// Methods this platform offers; system scheduling exists only on macOS.
+    fn available() -> Vec<Self> {
+        if cfg!(target_os = "macos") {
+            vec![Self::Hooks, Self::Scheduled, Self::Manual]
+        } else {
+            vec![Self::Hooks, Self::Manual]
+        }
+    }
+}
+
+/// Without a terminal hooks are installed, as they need no further answers.
 pub fn handle_automate_setup() -> Result<()> {
-    println!("{}", "Setting up Claude Code auto-sync...".cyan().bold());
-    println!();
+    if !crate::interactive_conflict::is_interactive() {
+        return use_hooks();
+    }
+    if !choose_sync_method()? {
+        println!("{}", "已取消，同步方式没有变化。".yellow());
+    }
+    Ok(())
+}
 
-    // Step 1: Install hooks
-    println!("{}", "Step 1: Installing Hooks".cyan());
-    println!("{}", "─".repeat(40).dimmed());
+/// Ask for the sync method and apply it. Returns `false` when the user cancels.
+pub(crate) fn choose_sync_method() -> Result<bool> {
+    let methods = SyncMethod::available();
+    let Some(method) = unless_cancelled(Select::new("同步方式:", methods).prompt())? else {
+        return Ok(false);
+    };
+    println!();
+    match method {
+        SyncMethod::Hooks => use_hooks()?,
+        SyncMethod::Scheduled => {
+            let answer = Text::new("每天几点推送:")
+                .with_default(DEFAULT_PUSH_TIME)
+                .with_validator(|time: &str| {
+                    Ok(match ScheduleRule::parse(Some(time.trim()), None) {
+                        Ok(_) => Validation::Valid,
+                        Err(_) => Validation::Invalid("请输入 24 小时制时间，例如 09:30".into()),
+                    })
+                })
+                .prompt();
+            let Some(time) = unless_cancelled(answer)? else {
+                return Ok(false);
+            };
+            // Schedule first: if it fails, the hooks that work now stay in place.
+            schedule::set(Some(time.trim()), None)?;
+            schedule::enable()?;
+            handle_hooks_uninstall()?;
+            println!("{} 每天 {} 自动推送", "✓".green(), time.trim());
+            println!("  拉取其他设备的更新：{BINARY_NAME} pull");
+        }
+        SyncMethod::Manual => {
+            handle_hooks_uninstall()?;
+            stop_schedule()?;
+            println!("{} 已关闭自动同步，需要时运行 {BINARY_NAME} sync", "✓".green());
+        }
+    }
+    mention_wrapper()?;
+    Ok(true)
+}
+
+fn unless_cancelled<T>(answer: Result<T, InquireError>) -> Result<Option<T>> {
+    match answer {
+        Ok(value) => Ok(Some(value)),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn use_hooks() -> Result<()> {
     handle_hooks_install()?;
-    println!();
+    // Installed hooks do nothing while an earlier `hooks disable` is in effect.
+    if !runtime_hooks_enabled() {
+        handle_hooks_runtime(Some(true))?;
+    }
+    println!(
+        "{} 自动同步已启用，照常用 claude 启动即可",
+        "✓".green()
+    );
+    Ok(())
+}
 
-    // Step 2: Create wrapper
-    println!("{}", "Step 2: Creating Wrapper Script".cyan());
-    println!("{}", "─".repeat(40).dimmed());
-    let wrapper_path = handle_wrapper_install(false)?;
-    println!();
+fn stop_schedule() -> Result<()> {
+    if schedule::current()?.is_some_and(|config| config.enabled) {
+        schedule::disable()?;
+        println!("{} 已关闭定时推送", "✓".green());
+    }
+    Ok(())
+}
 
-    // Step 3: Print usage instructions
-    print_success_message(&wrapper_path)?;
-
+/// An alias may still point at the wrapper, so it is never removed unasked.
+fn mention_wrapper() -> Result<()> {
+    if is_wrapper_installed()? {
+        println!(
+            "  不再需要 claude-sync：先去掉指向它的别名，再运行 {BINARY_NAME} wrapper uninstall"
+        );
+    }
     Ok(())
 }
 
 /// Show automation configuration status
 pub fn handle_automate_status() -> Result<()> {
-    println!("{}", "Claude Code Auto-Sync Status".cyan().bold());
-    println!("{}", "═".repeat(40).dimmed());
-    println!();
-    if !super::hooks::runtime_hooks_enabled() {
-        println!("Hooks: disabled (runtime pause)");
-        println!("Wrapper installed: {}", is_wrapper_installed()?);
-        return Ok(());
+    let hooks = match (are_hooks_installed()?, runtime_hooks_enabled()) {
+        (true, true) => "已启用".green(),
+        (true, false) => format!("已暂停，运行 {BINARY_NAME} hooks enable 恢复").yellow(),
+        (false, _) => "未安装，或与当前版本不一致".dimmed(),
+    };
+    println!("跟随 Claude Code：{hooks}");
+    if cfg!(target_os = "macos") {
+        let schedule = match schedule::current()? {
+            Some(config) if config.enabled => config.rule.to_string().green(),
+            _ => "未启用".dimmed(),
+        };
+        println!("定时推送：{schedule}");
     }
-
-    // Check hooks
-    let hooks_installed = are_hooks_installed()?;
-    if hooks_installed {
-        println!("{} {}", "Hooks:".bold(), "INSTALLED".green());
-        println!("  {} SessionEnd (sync on exit)", "•".green());
-        println!("  {} UserPromptSubmit (new project detection)", "•".green());
-    } else {
-        println!("{} {}", "Hooks:".bold(), "NOT INSTALLED".yellow());
-    }
-    println!();
-
-    // Check wrapper
-    let wrapper_installed = is_wrapper_installed()?;
-    if wrapper_installed {
-        let wrapper_path = get_wrapper_path()?;
-        println!("{} {}", "Wrapper:".bold(), "INSTALLED".green());
-        println!("  Path: {}", wrapper_path.display().to_string().cyan());
-    } else {
-        println!("{} {}", "Wrapper:".bold(), "NOT INSTALLED".yellow());
-    }
-    println!();
-
-    // Overall status
-    if hooks_installed && wrapper_installed {
-        println!("{}", "═".repeat(40).dimmed());
-        println!("{}", "Auto-sync is fully configured!".green().bold());
-        println!();
-        println!("Usage: Use '{}' to start Claude Code", "claude-sync".cyan());
-    } else {
-        println!("{}", "═".repeat(40).dimmed());
-        println!("{}", "Auto-sync is not fully configured.".yellow());
-        println!();
-        println!(
-            "Run '{}' to complete setup.",
-            format!("{} automate", BINARY_NAME).cyan()
-        );
-    }
-
+    mention_wrapper()?;
+    println!("更改同步方式：{BINARY_NAME} automate");
     Ok(())
 }
 
 /// Remove all automation configuration
 pub fn handle_automate_uninstall() -> Result<()> {
-    println!(
-        "{}",
-        "Removing Claude Code auto-sync configuration..."
-            .cyan()
-            .bold()
-    );
-    println!();
-
-    // Remove hooks
-    println!("{}", "Step 1: Removing Hooks".cyan());
-    println!("{}", "─".repeat(40).dimmed());
     handle_hooks_uninstall()?;
-    println!();
-
-    // Remove wrapper
-    println!("{}", "Step 2: Removing Wrapper Script".cyan());
-    println!("{}", "─".repeat(40).dimmed());
-    handle_wrapper_uninstall()?;
-    println!();
-
-    println!("{}", "═".repeat(40).dimmed());
-    println!("{}", "Auto-sync configuration removed.".green().bold());
-
-    Ok(())
-}
-
-fn print_success_message(wrapper_path: &std::path::Path) -> Result<()> {
-    println!("{}", "═".repeat(50).dimmed());
-    println!("{}", "Auto-sync setup complete!".green().bold());
-    println!("{}", "═".repeat(50).dimmed());
-    println!();
-
-    println!("{}", "How to use:".bold());
-    println!();
-
-    #[cfg(unix)]
-    {
-        println!(
-            "  1. Use '{}' instead of 'claude' to start Claude Code",
-            "claude-sync".cyan()
-        );
-        println!();
-        println!("  2. Or add an alias to your shell profile (~/.bashrc or ~/.zshrc):");
-        println!(
-            "     {}",
-            format!("alias claude='{}'", wrapper_path.display()).cyan()
-        );
+    stop_schedule()?;
+    if is_wrapper_installed()? {
+        handle_wrapper_uninstall()?;
     }
-
-    #[cfg(windows)]
-    {
-        let _ = wrapper_path;
-        println!(
-            "  1. Use '{}' instead of 'claude' to start Claude Code",
-            "claude-sync".cyan()
-        );
-        println!();
-        println!("  2. In PowerShell, you can also use:");
-        println!("     {}", ".\\claude-sync.ps1".cyan());
-    }
-
-    println!();
-    println!("{}", "What happens:".bold());
-    println!(
-        "  {} On startup: Pull latest conversation history from remote",
-        "•".cyan()
-    );
-    println!(
-        "  {} New project: Detect and pull remote history on first message",
-        "•".cyan()
-    );
-    println!("  {} On exit: Sync conversations to remote", "•".cyan());
-    println!();
-
-    println!("{}", "Commands:".bold());
-    println!(
-        "  {} - Show automation status",
-        format!("{} automate --status", BINARY_NAME).dimmed()
-    );
-    println!(
-        "  {} - Remove automation",
-        format!("{} automate --uninstall", BINARY_NAME).dimmed()
-    );
-
+    println!("{}", "✓ 已移除自动同步".green());
     Ok(())
 }

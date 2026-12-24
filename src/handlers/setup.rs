@@ -905,43 +905,11 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
         }
     }
 
-    // Step 9: Configure auto-sync (hooks + wrapper)
+    // Step 9: How this device keeps itself in sync
     println!();
-    let setup_auto_sync = Confirm::new("是否配置自动同步？")
-        .with_default(true)
-        .with_help_message("启动时自动拉取，退出时自动推送，无需手动执行命令")
-        .prompt()
-        .unwrap_or(false);
-
-    if setup_auto_sync {
-        println!();
-        println!("{}", "🔧 正在配置自动同步...".cyan());
-
-        // Install hooks
-        match crate::handlers::hooks::handle_hooks_install() {
-            Ok(()) => {}
-            Err(e) => {
-                println!("{} {}", "⚠️  Hooks 安装失败:".yellow(), e);
-            }
-        }
-
-        // Install wrapper
-        match crate::handlers::wrapper::handle_wrapper_install(false) {
-            Ok(wrapper_path) => {
-                println!();
-                println!("{}", "✓ 自动同步已配置".green());
-                println!();
-                println!("{}", "使用方式:".cyan());
-                println!(
-                    "   使用 {} 启动 Claude Code（替代 claude 命令）",
-                    "claude-sync".bold()
-                );
-                println!("   或添加别名: alias claude='{}'", wrapper_path.display());
-            }
-            Err(e) => {
-                println!("{} {}", "⚠️  Wrapper 安装失败:".yellow(), e);
-            }
-        }
+    if let Err(error) = crate::handlers::automate::choose_sync_method() {
+        println!("{} {:#}", "⚠️  同步方式设置失败:".yellow(), error);
+        println!("   可以稍后运行 '{BINARY_NAME} automate' 重试");
     }
 
     println!();
@@ -949,30 +917,10 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
     println!("{}", "🎉 配置完成！".green().bold());
     println!();
 
-    if setup_auto_sync {
-        println!("{}", "自动同步已启用，使用 claude-sync 启动即可。".cyan());
-        println!();
-        println!("{}", "管理命令:".cyan());
-        println!(
-            "   {} - 查看自动同步状态",
-            format!("{} automate --status", BINARY_NAME).bold()
-        );
-        println!(
-            "   {} - 卸载自动同步",
-            format!("{} automate --uninstall", BINARY_NAME).bold()
-        );
-    } else {
-        println!("{}", "常用命令:".cyan());
-        println!("   {} - 双向同步", format!("{} sync", BINARY_NAME).bold());
-        println!("   {} - 推送到远程", format!("{} push", BINARY_NAME).bold());
-        println!("   {} - 拉取到本地", format!("{} pull", BINARY_NAME).bold());
-        println!("   {} - 查看状态", format!("{} status", BINARY_NAME).bold());
-        println!();
-        println!(
-            "{}",
-            format!("提示: 运行 '{} automate' 可配置自动同步", BINARY_NAME).dimmed()
-        );
-    }
+    println!("{}", "常用命令:".cyan());
+    println!("   {} - 双向同步", format!("{BINARY_NAME} sync").bold());
+    println!("   {} - 查看状态", format!("{BINARY_NAME} status").bold());
+    println!("   {} - 更改同步方式", format!("{BINARY_NAME} automate").bold());
     println!();
 
     Ok(())

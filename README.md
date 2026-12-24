@@ -8,7 +8,7 @@
 
 ## 功能特性
 
-- **自动同步** - 启动时自动拉取，退出时自动推送，无需手动操作
+- **自动同步** - 打开 Claude Code 时拉取，每轮对话后推送，也可改为定时推送
 - **多设备同步** - 在不同电脑间保持对话历史一致
 - **配置同步** - 同步 settings.json、CLAUDE.md 等配置文件，支持跨平台适配
 - **跨 Agent 查询** - `ccs session` 可同时查询 Claude Code、Codex 与 OMP 历史会话
@@ -73,10 +73,10 @@ ccs setup
 
 ### 使用
 
-配置完成后，使用 `claude-sync` 启动 Claude Code 即可自动同步：
+配置完成后，照常用 `claude` 启动即可自动同步。更改同步方式：
 
 ```bash
-claude-sync
+ccs automate
 ```
 
 ### 卸载
@@ -123,7 +123,7 @@ RUST_LOG=error ccs session list
 | `ccs` | 进入交互式会话选择（等价于 `ccs session`） |
 | `ccs setup` | 交互式配置向导 |
 | `ccs sync` | 双向同步 |
-| `ccs automate` | 配置自动同步 |
+| `ccs automate` | 选择同步方式 |
 | `ccs status` | 查看同步状态 |
 | `ccs session` | 会话管理（含误删保护与恢复） |
 | `ccs session search <关键词>` | 跨 Claude Code / Codex / OMP 搜索历史会话 |
@@ -237,7 +237,7 @@ Codex 和 OMP 历史会话分别从 `~/.codex/sessions/` 与 `~/.omp/agent/sessi
 ## 自动同步流程
 
 ```
-启动时: claude-sync → 自动 pull → 启动 Claude Code
+打开 Claude Code: SessionStart Hook → 自动 pull
 使用中: 检测新项目 → 自动 pull 该项目历史
 每轮对话结束: Stop Hook → 后台节流推送
 ```

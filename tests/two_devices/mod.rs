@@ -237,6 +237,11 @@ impl Device<'_> {
         text
     }
 
+    pub fn has_hooks(&self) -> bool {
+        fs::read_to_string(self.home.join(".claude/settings.json"))
+            .is_ok_and(|settings| settings.contains("hook-stop"))
+    }
+
     pub fn cwd(&self, project: &str) -> String {
         format!("/Users/{}/{project}", self.name)
     }

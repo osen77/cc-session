@@ -359,7 +359,7 @@ enum Commands {
         action: WrapperAction,
     },
 
-    /// One-click setup for automatic synchronization
+    /// Choose how this device syncs: with Claude Code, on a schedule, or by hand
     Automate {
         /// Show automation configuration status
         #[arg(long)]
@@ -535,7 +535,7 @@ enum HooksAction {
     Enable,
     /// Show the runtime automatic-hook switch
     Status,
-    /// Install SessionEnd and UserPromptSubmit hooks
+    /// Install hooks that pull when Claude Code starts and push after each turn
     Install,
 
     /// Remove installed hooks
