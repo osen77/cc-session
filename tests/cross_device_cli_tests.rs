@@ -301,3 +301,24 @@ fn sessions_active_at_the_same_moment_are_listed_in_a_fixed_order() {
     let positions: Vec<_> = ids.iter().map(|id| output.find(id).expect(id)).collect();
     assert!(positions.is_sorted(), "{output}");
 }
+
+#[cfg(unix)]
+#[test]
+fn overview_shows_new_prompts_after_reusing_old_ones() {
+    let world = World::new();
+    let (main, _) = two(&world);
+    main.session("alpha", "alpha-1", &["the very first prompt"]);
+    // Files that changed a moment ago are not remembered.
+    std::thread::sleep(std::time::Duration::from_millis(4100));
+
+    let first = main.ok(&["session", "overview", "--json"]);
+    assert!(first.contains("the very first prompt"), "{first}");
+    let kept = fs::read_to_string(main.config.join("recent-messages.json")).unwrap();
+    assert!(kept.contains("the very first prompt"), "{kept}");
+    let again = main.ok(&["session", "overview", "--json"]);
+    assert!(again.contains("the very first prompt"), "{again}");
+
+    main.session("alpha", "alpha-1", &["the very first prompt", "a brand new prompt"]);
+    let changed = main.ok(&["session", "overview", "--json"]);
+    assert!(changed.contains("a brand new prompt"), "{changed}");
+}

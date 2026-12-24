@@ -95,6 +95,17 @@ impl<V: Serialize + DeserializeOwned> UnchangedFiles<V> {
         (Some(evidence) == Evidence::of(metadata).as_ref()).then_some(value)
     }
 
+    /// Take over the entries of `fresh` and drop those of files that no longer exist.
+    /// Returns whether anything was taken over.
+    pub(crate) fn absorb(&mut self, fresh: Self) -> bool {
+        if fresh.files.is_empty() {
+            return false;
+        }
+        self.files.extend(fresh.files);
+        self.files.retain(|path, _| std::fs::symlink_metadata(path).is_ok());
+        true
+    }
+
     /// Keep a value derived between the two observations of the file.
     pub(crate) fn insert(&mut self, path: &Path, before: &Metadata, after: &Metadata, value: V) {
         if let (Some(before), Some(after)) = (Evidence::of(before), Evidence::of(after)) {
@@ -153,6 +164,27 @@ mod tests {
         fs::write(&other, "bbbb").unwrap();
         fs::rename(&other, &path).unwrap();
         assert_eq!(store.get(&path, &fs::symlink_metadata(&path).unwrap()), None);
+    }
+
+    #[test]
+    fn absorbing_keeps_other_files_and_drops_deleted_ones() {
+        let temp = tempfile::tempdir().unwrap();
+        let [one, two, gone] = ["one", "two", "gone"].map(|name| temp.path().join(name));
+        let mut store = UnchangedFiles::<String>::default();
+        for path in [&one, &gone] {
+            fs::write(path, "aaaa").unwrap();
+            remember(&mut store, path);
+        }
+        fs::remove_file(&gone).unwrap();
+        assert!(!store.absorb(UnchangedFiles::default()));
+
+        fs::write(&two, "aaaa").unwrap();
+        let mut fresh = UnchangedFiles::<String>::default();
+        remember(&mut fresh, &two);
+        assert!(store.absorb(fresh));
+        let mut kept: Vec<_> = store.files.into_keys().collect();
+        kept.sort();
+        assert_eq!(kept, [one, two]);
     }
 
     #[test]

@@ -4088,6 +4088,7 @@ pub fn handle_session_overview(
 
     // Projects are independent and dominated by file reads; collect keeps their order.
     use rayon::prelude::*;
+    let recent_messages_of = RecentMessages::load();
     let build_overview = |(project_name, mut project_sessions): (String, Vec<SessionSummary>)| {
         project_sessions.sort_by(|a, b| {
         (&b.last_activity, &a.session_id).cmp(&(&a.last_activity, &b.session_id))
@@ -4128,7 +4129,7 @@ pub fn handle_session_overview(
             .take(recent_count)
             .map(|s| {
                 let title = s.display_title(50);
-                let recent_messages = extract_recent_messages_for_summary(s, 3, 10);
+                let recent_messages = recent_messages_of.of(s);
                 SessionOverview {
                     source: s.source.clone(),
                     session_id: s.session_id.clone(),
@@ -4165,6 +4166,7 @@ pub fn handle_session_overview(
         }
     };
     let overviews: Vec<ProjectOverview> = groups.into_par_iter().map(build_overview).collect();
+    recent_messages_of.save();
 
     if json_output {
         let payload = attach_scan_diagnostics(
@@ -4791,6 +4793,67 @@ fn collect_display_messages_for_summary_mode(
     ConversationSession::from_file(&session.file_path)
         .map(|conv| collect_display_messages(&conv, mode))
         .unwrap_or_default()
+}
+
+/// Latest prompts per session, read again only for files that changed.
+///
+/// Finding them can mean reading far back into a long transcript, which is slow whenever
+/// the file is not in the system's cache.
+struct RecentMessages {
+    store: Option<PathBuf>,
+    known: UnchangedFiles<Vec<String>>,
+    fresh: std::sync::Mutex<UnchangedFiles<Vec<String>>>,
+}
+
+impl RecentMessages {
+    fn load() -> Self {
+        let store = ConfigManager::config_dir()
+            .ok()
+            .map(|config_dir| config_dir.join("recent-messages.json"));
+        Self {
+            known: store
+                .as_deref()
+                .map(UnchangedFiles::load)
+                .unwrap_or_default(),
+            store,
+            fresh: Default::default(),
+        }
+    }
+
+    fn of(&self, session: &SessionSummary) -> Vec<String> {
+        let extract = || extract_recent_messages_for_summary(session, 3, 10);
+        let path = &session.file_path;
+        // Agy keeps recent writes in a separate journal, so its file proves nothing.
+        if session.source == "agy" {
+            return extract();
+        }
+        let Ok(before) = fs::symlink_metadata(path) else {
+            return extract();
+        };
+        if let Some(messages) = self.known.get(path, &before) {
+            return messages.clone();
+        }
+        let messages = extract();
+        // An empty result may be a failed read; look again next time.
+        if let (false, Ok(after)) = (messages.is_empty(), fs::symlink_metadata(path)) {
+            self.fresh
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(path, &before, &after, messages.clone());
+        }
+        messages
+    }
+
+    fn save(self) {
+        let mut known = self.known;
+        let fresh = self
+            .fresh
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(store) = self.store.filter(|_| known.absorb(fresh)) {
+            known.save(&store);
+        }
+    }
 }
 
 fn extract_recent_messages_for_summary(
