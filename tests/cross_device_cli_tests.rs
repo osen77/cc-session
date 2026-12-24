@@ -322,3 +322,69 @@ fn overview_shows_new_prompts_after_reusing_old_ones() {
     let changed = main.ok(&["session", "overview", "--json"]);
     assert!(changed.contains("a brand new prompt"), "{changed}");
 }
+
+fn commit_in(device: &Device<'_>, path: &str, text: &str) {
+    let file = device.repo.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+    device.world.git(&device.repo, &["add", "-A"]);
+    device.world.git(&device.repo, &["commit", "-qm", "stranded"]);
+}
+
+#[test]
+fn a_device_that_cannot_reach_the_remote_says_so() {
+    let world = World::new();
+    let (main, _) = two(&world);
+    let away = world.root().join("away.git");
+    fs::rename(world.remote(), &away).unwrap();
+    main.session("alpha", "alpha-offline", &["offline"]);
+    for command in [&["pull"][..], &["sync"], &["push", "--no-config"]] {
+        let output = main.fails(command);
+        assert!(!output.contains("Sync Complete"), "{output}");
+    }
+    // The offline push committed; with nothing new to commit it must still go out.
+    fs::rename(&away, world.remote()).unwrap();
+    let output = main.ok(&["push", "--no-config"]);
+    assert!(output.contains("No changes to commit"), "{output}");
+    assert!(world
+        .remote_files()
+        .contains("projects/alpha/alpha-offline.jsonl"));
+}
+
+#[test]
+fn diverged_devices_are_combined_when_they_changed_different_files() {
+    let world = World::new();
+    let (main, laptop) = two(&world);
+    main.ok(&["sync"]);
+    laptop.ok(&["sync"]);
+    commit_in(&laptop, "projects/alpha/stranded.jsonl", "{}\n");
+    main.session("alpha", "alpha-later", &["later"]);
+    main.ok(&["sync"]);
+
+    laptop.ok(&["pull"]);
+    assert!(laptop.repo.join("projects/alpha/alpha-later.jsonl").exists());
+    laptop.ok(&["push"]);
+    let files = world.remote_files();
+    assert!(files.contains("projects/alpha/stranded.jsonl"));
+    assert!(files.contains("projects/alpha/alpha-later.jsonl"));
+}
+
+#[test]
+fn diverged_devices_that_cannot_be_combined_fail_without_losing_commits() {
+    let world = World::new();
+    let (main, laptop) = two(&world);
+    main.ok(&["sync"]);
+    laptop.ok(&["sync"]);
+    commit_in(&main, "projects/alpha/both.jsonl", "{\"main\":1}\n");
+    main.ok(&["push"]);
+    commit_in(&laptop, "projects/alpha/both.jsonl", "{\"laptop\":1}\n");
+    let stranded = world.git(&laptop.repo, &["rev-parse", "HEAD"]);
+
+    for command in ["pull", "push", "sync"] {
+        let output = laptop.fails(&[command]);
+        assert!(output.contains("both.jsonl"), "{command}: {output}");
+        assert!(output.contains("ccs-rescue"), "{command}: {output}");
+    }
+    world.git(&laptop.repo, &["merge-base", "--is-ancestor", &stranded, "HEAD"]);
+    assert_eq!(world.git(&laptop.repo, &["status", "--porcelain"]), "");
+}

@@ -335,7 +335,11 @@ fn nothing_is_written_when_the_missing_history_cannot_be_fetched() {
         &["session", "restore", "alpha-2"][..],
     ] {
         let text = laptop.fails(args);
-        assert!(text.contains("扩大同步范围失败"), "{args:?}: {text}");
+        let reason = match args[0] {
+            "pull" | "sync" => "无法从远端获取更新",
+            _ => "扩大同步范围失败",
+        };
+        assert!(text.contains(reason), "{args:?}: {text}");
         assert_eq!(laptop.git(&["rev-parse", "HEAD"]), head, "{args:?}");
         assert_eq!(laptop.git(&["status", "--porcelain"]), "", "{args:?}");
         assert_eq!(laptop.checked_out(), names(&["beta"]), "{args:?}");

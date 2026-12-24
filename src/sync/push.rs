@@ -122,6 +122,63 @@ fn ensure_clean_rebase_state(repo: &dyn scm::Scm) -> Result<()> {
     Ok(())
 }
 
+/// Bring the sync repository up to date with the remote before anything is read from it.
+///
+/// Commits made here that never reached the remote are moved on top of it. Every failure is
+/// returned: going on with an outdated repository would report a sync that did not happen.
+pub(super) fn update_from_remote(
+    repo: &dyn scm::Scm,
+    repo_path: &Path,
+    branch_name: &str,
+) -> Result<()> {
+    ensure_clean_rebase_state(repo)?;
+    let Err(pull_error) = repo.pull("origin", branch_name) else {
+        return Ok(());
+    };
+    if repo.fetch("origin").is_err() {
+        return Err(pull_error.context("无法从远端获取更新，没有同步"));
+    }
+    if repo.unpushed_commits("origin", branch_name)?.is_none() {
+        // A new remote has nothing to offer yet; the first push creates the branch.
+        return Ok(());
+    }
+    if repo.has_changes()? {
+        return Err(pull_error.context(format!(
+            "同步仓库里有未提交的改动，无法更新；请先运行 `{} push`",
+            crate::BINARY_NAME
+        )));
+    }
+    match repo.rebase(&format!("origin/{branch_name}"))? {
+        scm::RebaseOutcome::Completed => Ok(()),
+        scm::RebaseOutcome::InProgress => {
+            let conflicts = find_rebase_conflict_files(repo_path);
+            repo.rebase_abort()?;
+            Err(diverged_error(repo_path, &conflicts))
+        }
+    }
+}
+
+/// The remote and this device changed the same files and git cannot combine them.
+fn diverged_error(repo_path: &Path, conflicts: &[PathBuf]) -> anyhow::Error {
+    let files: Vec<String> = conflicts
+        .iter()
+        .take(5)
+        .map(|path| {
+            let path = path.strip_prefix(repo_path).unwrap_or(path);
+            format!("  {}", path.display())
+        })
+        .collect();
+    anyhow::anyhow!(
+        "本机和远端改动了同样的文件，无法自动合并，没有同步到远端。冲突文件 {} 个：\n{}\n\
+         本机提交仍在 {}，合并前不要删除它。可先备份到远端的单独分支：\n  \
+         git -C \"{}\" push origin HEAD:refs/heads/ccs-rescue",
+        conflicts.len(),
+        files.join("\n"),
+        repo_path.display(),
+        repo_path.display()
+    )
+}
+
 /// Try to push with automatic rebase-and-retry on non-fast-forward rejection.
 ///
 /// Loop up to 3 times: push -> if non-fast-forward, fetch & rebase -> retry.
@@ -181,6 +238,32 @@ fn push_with_rebase_auto_heal(
     Err(anyhow::anyhow!(
         "Remote remained busy after 3 push attempts"
     ))
+}
+
+/// Push the commits of the sync repository, reporting progress. Any outcome that leaves
+/// them unpushed is an error.
+fn push_commits(
+    repo: &dyn scm::Scm,
+    state: &mut SyncState,
+    branch_name: &str,
+    verbosity: crate::VerbosityLevel,
+) -> Result<()> {
+    let quiet = verbosity == crate::VerbosityLevel::Quiet;
+    if !quiet {
+        println!("  {} to remote...", "Pushing".cyan());
+    }
+    let repo_path = state.sync_repo_path.clone();
+    let result = match push_with_rebase_auto_heal(repo, &repo_path, state, branch_name, verbosity) {
+        Ok(PushResult::Degraded { conflicts }) => Err(diverged_error(&repo_path, &conflicts)),
+        Ok(PushResult::Clean | PushResult::NothingToPush) => Ok(()),
+        Err(error) => Err(error),
+    };
+    match &result {
+        Ok(()) if !quiet => println!("  {} Pushed to origin/{}", "✓".green(), branch_name),
+        Ok(()) => {}
+        Err(error) => log::warn!("Failed to push: {error:#}"),
+    }
+    result
 }
 
 /// How to handle sessions present in the sync repo but missing locally.
@@ -1357,48 +1440,12 @@ pub fn push_history(
                 println!("  {} Committed: {}", "✓".green(), message);
             }
 
-            // Track whether push failed so we can propagate the error
-            // after saving the operation record (undo information).
-            let mut push_error: Option<anyhow::Error> = None;
-
-            // Push to remote if configured
-            if push_remote && state.has_remote {
-                if verbosity != VerbosityLevel::Quiet {
-                    println!("  {} to remote...", "Pushing".cyan());
-                }
-
-                let repo_path = state.sync_repo_path.clone();
-                match push_with_rebase_auto_heal(
-                    repo.as_ref(),
-                    &repo_path,
-                    &mut state,
-                    &branch_name,
-                    verbosity,
-                ) {
-                    Ok(PushResult::Clean) => {
-                        if verbosity != VerbosityLevel::Quiet {
-                            println!("  {} Pushed to origin/{}", "✓".green(), branch_name);
-                        }
-                    }
-                    Ok(PushResult::Degraded { conflicts }) => {
-                        if verbosity != VerbosityLevel::Quiet {
-                            println!(
-                                "  {} Push degraded; kept {} conflict file(s)",
-                                "⚠".yellow(),
-                                conflicts.len()
-                            );
-                        }
-                    }
-                    Ok(PushResult::NothingToPush) => {}
-                    Err(e) => {
-                        log::warn!("Failed to push: {}", e);
-                        if verbosity != VerbosityLevel::Quiet {
-                            println!("  {} Failed to push: {}", "⚠".yellow(), e);
-                        }
-                        push_error = Some(e);
-                    }
-                }
-            }
+            // Kept until the operation record (undo information) is saved.
+            let push_error = if push_remote && state.has_remote {
+                push_commits(repo.as_ref(), &mut state, &branch_name, verbosity).err()
+            } else {
+                None
+            };
 
             // ============================================================================
             // CREATE AND SAVE OPERATION RECORD
@@ -1433,8 +1480,19 @@ pub fn push_history(
             if let Some(e) = push_error {
                 return Err(e);
             }
-        } else if verbosity != VerbosityLevel::Quiet {
-            println!("  {} No changes to commit", "Note:".yellow());
+        } else {
+            if verbosity != VerbosityLevel::Quiet {
+                println!("  {} No changes to commit", "Note:".yellow());
+            }
+            // An earlier push may have failed after its commit was made.
+            if push_remote
+                && state.has_remote
+                && repo.current_commit_hash().is_ok()
+                && repo.unpushed_commits("origin", &branch_name)? != Some(0)
+            {
+                push_commits(repo.as_ref(), &mut state, &branch_name, verbosity)?;
+                scheduled_changed = true;
+            }
         }
         drop(commit_stage);
 

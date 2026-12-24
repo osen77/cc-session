@@ -309,6 +309,18 @@ impl Scm for GitScm {
         self.run_git_ok(&["fetch", remote])
     }
 
+    fn unpushed_commits(&self, remote: &str, branch: &str) -> Result<Option<usize>> {
+        let upstream = format!("refs/remotes/{remote}/{branch}");
+        if !self.git_succeeds(&["rev-parse", "--verify", "--quiet", &upstream]) {
+            return Ok(None);
+        }
+        if !self.git_succeeds(&["rev-parse", "--verify", "--quiet", "HEAD"]) {
+            return Ok(Some(0));
+        }
+        let count = self.run_git(&["rev-list", "--count", &format!("{upstream}..HEAD")])?;
+        Ok(Some(count.trim().parse()?))
+    }
+
     fn rebase(&self, upstream: &str) -> Result<RebaseOutcome> {
         let output = self.run_git_output(&["rebase", upstream])?;
         if output.status.success() {
@@ -355,11 +367,14 @@ impl Scm for GitScm {
     fn pull(&self, remote: &str, branch: &str) -> Result<()> {
         // The merge summary diffs every changed file, which in a partial clone
         // would download content of projects this device does not check out.
-        let output = if self.is_partial_clone() {
-            self.run_git_output(&["pull", "--no-stat", remote, branch])?
-        } else {
-            self.run_git_output(&["pull", remote, branch])?
-        };
+        // Fast-forward only, whatever the user's git config says: a merge or rebase that
+        // stops halfway would leave conflict markers for the next commit to pick up.
+        let mut args = vec!["pull", "--no-rebase", "--ff-only"];
+        if self.is_partial_clone() {
+            args.push("--no-stat");
+        }
+        args.extend([remote, branch]);
+        let output = self.run_git_output(&args)?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

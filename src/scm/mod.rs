@@ -116,6 +116,12 @@ pub trait Scm: Send + Sync {
         Err(anyhow!("fetch is not supported by this SCM backend"))
     }
 
+    /// How many local commits the remote branch lacks, as of the last fetch.
+    /// `None` when the remote is not known to have the branch.
+    fn unpushed_commits(&self, _remote: &str, _branch: &str) -> Result<Option<usize>> {
+        Ok(Some(0))
+    }
+
     /// Rebase onto an upstream reference.
     fn rebase(&self, _upstream: &str) -> Result<RebaseOutcome> {
         Err(anyhow!("rebase is not supported by this SCM backend"))

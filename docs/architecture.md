@@ -123,6 +123,7 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 - 会话每写入一次，下一条命令要完整哈希它三遍（扫描、写索引前后各一遍校验）。次数不能减，所以 4MB 以上的文件用多线程 blake3，摘要值不变。Agy 没有索引，每次全部解析，先并行预解析再按序记录诊断。
 
 ### 9. 同步比较与拉取 (`sync/{discovery,pull,push,memory}.rs`)
+- 远端失败一律返回错误，不拿旧仓库继续：`update_from_remote` 先 `--ff-only` 拉取，两边都有新提交时 rebase 到远端之上，合不上就中止 rebase、保留本机提交并报出冲突文件。push 没有新改动时也会补推以前没推上去的提交。
 - push 和 pull 都只在内存里留 `SessionDigest`（ID、内容哈希、时间、条数、`cwd`），冲突、新增和写入时才重读全文。保留全文会让真实历史占到 10GB 以上。`SourceVersion`（长度 + mtime，解析前取）相同即视为没变，不再解析第二遍；有损坏行的文件不设此标记，照旧完整复核。
 - 摘要存在 `{config_dir}/digests-{local,repo}.json`，用与上面指纹相同的证据判断文件没变才复用；换版本即作废，删掉只会变慢。损坏文件不缓存，定时推送的严格扫描不用缓存。
 - `subagents/`、`agent-*.jsonl` 与父会话共用 `sessionId`，不参与发现，也不同步。

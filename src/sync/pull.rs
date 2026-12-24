@@ -585,13 +585,8 @@ pub fn pull_history(
     if fetch_remote && state.has_remote {
         println!("  {} from remote...", "Fetching".cyan());
 
-        match repo.pull("origin", &branch_name) {
-            Ok(_) => println!("  {} Pulled from origin/{}", "✓".green(), branch_name),
-            Err(e) => {
-                log::warn!("Failed to pull: {}", e);
-                log::info!("Continuing with local sync repository state...");
-            }
-        }
+        super::push::update_from_remote(repo.as_ref(), &state.sync_repo_path, &branch_name)?;
+        println!("  {} Pulled from origin/{}", "✓".green(), branch_name);
     }
 
     // After the fetch, because the remote may just have gained a project this
