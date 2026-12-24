@@ -32,7 +32,7 @@ fn is_windows_absolute(value: &str) -> bool {
         || value.starts_with("\\\\")
 }
 
-fn validate_relative_path(relative: &Path) -> Result<()> {
+pub(crate) fn validate_relative_path(relative: &Path) -> Result<()> {
     if relative.is_absolute() {
         return Err(anyhow!("relative path is absolute: {}", relative.display()));
     }

@@ -20,6 +20,7 @@ use crate::path_security::{
 };
 use crate::session_cache::{fingerprint_file, FileFingerprint};
 use crate::session_model::{SessionIdentity, SessionSource, SessionSourceFilter, SessionSummary};
+use crate::unchanged_files::UnchangedFiles;
 
 use self::classifier::{classify, ClassifierPolicy, MaintenanceCandidate};
 use self::recycle::{
@@ -236,6 +237,13 @@ pub(crate) fn load_recycled_summaries(
         .collect();
     entries.sort_by(|left, right| identity_key(&left.identity).cmp(&identity_key(&right.identity)));
 
+    // The projects directory may be a link to another volume, which may be offline. The
+    // recycled copies live elsewhere, so neither makes them unreadable.
+    let claude_root = fs::canonicalize(&roots.claude).ok();
+    // Recycled files never change, and hashing gigabytes of them would slow every search.
+    let store = roots.recycle.with_file_name("recycled-summaries.json");
+    let mut known = UnchangedFiles::<(String, SessionSummary)>::load(&store);
+    let mut fresh = UnchangedFiles::default();
     let mut summaries = Vec::new();
     for entry in entries {
         let mut size = 0;
@@ -243,7 +251,13 @@ pub(crate) fn load_recycled_summaries(
             let final_relative = recycle_relative_path(entry);
             let final_path = safe_join_within_root(&roots.recycle, &final_relative)?;
             validate_regular_candidate(&roots.recycle, &final_path)?;
-            size = fs::symlink_metadata(&final_path)?.len();
+            let before = fs::symlink_metadata(&final_path)?;
+            size = before.len();
+            if let Some((digest, summary)) = known.get(&final_path, &before) {
+                if *digest == entry.fingerprint {
+                    return Ok(summary.clone());
+                }
+            }
             let fingerprint = fingerprint_file(&final_path)?;
             if fingerprint.digest != entry.fingerprint {
                 anyhow::bail!("recycled file fingerprint mismatch")
@@ -254,12 +268,13 @@ pub(crate) fn load_recycled_summaries(
                     let session = crate::parser::ConversationSession::from_file(&final_path)?;
                     let project_dir = match entry.original_relative_path.parent() {
                         Some(parent) if !parent.as_os_str().is_empty() => {
-                            safe_join_within_root(&roots.claude, parent)?
+                            crate::path_security::validate_relative_path(parent)?;
+                            match &claude_root {
+                                Some(root) => safe_join_within_root(root, parent)?,
+                                None => roots.claude.join(parent),
+                            }
                         }
-                        _ => {
-                            validate_directory_root(&roots.claude)?;
-                            roots.claude.clone()
-                        }
+                        _ => claude_root.clone().unwrap_or_else(|| roots.claude.clone()),
                     };
                     SessionSummary::from_session(&session, &entry.project_name, &project_dir)
                 }
@@ -282,7 +297,10 @@ pub(crate) fn load_recycled_summaries(
             summary.source = entry.identity.source.as_str().to_string();
             summary.session_id = entry.identity.session_id.clone();
             summary.project_name = entry.project_name.clone();
-            summary.file_path = final_path;
+            summary.file_path = final_path.clone();
+            let after = fs::symlink_metadata(&final_path)?;
+            let value = (fingerprint.digest, summary.clone());
+            fresh.insert(&final_path, &before, &after, value);
             Ok(summary)
         })();
 
@@ -296,6 +314,9 @@ pub(crate) fn load_recycled_summaries(
         }
     }
 
+    if known.absorb(fresh) {
+        known.save(&store);
+    }
     Ok(summaries)
 }
 

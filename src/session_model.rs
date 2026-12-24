@@ -173,7 +173,7 @@ pub struct ProjectSummary {
 }
 
 /// Session summary for listing and operations.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SessionSummary {
     /// Stable source identifier retained for cache and JSON compatibility.
     pub source: String,

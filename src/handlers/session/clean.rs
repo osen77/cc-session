@@ -1204,6 +1204,23 @@ mod tests {
                 Path::new("-work-demo/script.jsonl")
             );
 
+            // Searchable although `~/.claude/projects` is a link, and also while the
+            // volume it points to is offline.
+            let roots = SessionRoots::discover().unwrap();
+            let maintenance_roots = maintenance_roots_for_handler(&fixture.config, &roots);
+            let state = fixture.store().load().unwrap();
+            let recycled = || {
+                load_recycled_summaries(&maintenance_roots, &state, SessionSourceFilter::Claude)
+                    .unwrap()
+            };
+            assert!(maintenance_roots.claude.is_symlink());
+            assert_eq!(recycled().len(), 1);
+            let target = fs::read_link(&maintenance_roots.claude).unwrap();
+            let offline = target.with_extension("offline");
+            fs::rename(&target, &offline).unwrap();
+            assert_eq!(recycled().len(), 1);
+            fs::rename(&offline, &target).unwrap();
+
             handle_session_restore_with_source(Some("script"), SessionSourceFilter::Claude)
                 .unwrap();
             assert_eq!(fs::read(&session).unwrap(), content);
