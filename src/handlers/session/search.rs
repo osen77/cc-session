@@ -732,7 +732,11 @@ pub(super) fn build_search_fallback(
 }
 
 /// Advice for an empty result, or `None` when there is nothing specific to suggest.
-pub(super) fn search_zero_hint(keywords: &[&str], phrase: bool) -> Option<String> {
+pub(super) fn search_zero_hint(
+    keywords: &[&str],
+    phrase: bool,
+    english: bool,
+) -> Option<&'static str> {
     let long_cjk = keywords.iter().any(|k| {
         k.chars()
             .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
@@ -740,12 +744,17 @@ pub(super) fn search_zero_hint(keywords: &[&str], phrase: bool) -> Option<String
             >= 4
     });
     if long_cjk {
-        Some(
+        Some(if english {
+            "Chinese text is matched literally: split long terms into 2-3 character words, e.g. 「检索准确率」→「检索 准确」"
+        } else {
             "中文按字面子串匹配：把长词拆成 2-3 字的多个词再搜，例如「检索准确率」→「检索 准确」"
-                .to_string(),
-        )
+        })
     } else if phrase || keywords.len() > 1 {
-        Some("减少关键词或去掉 --phrase 再试".to_string())
+        Some(if english {
+            "Try fewer keywords, or drop --phrase"
+        } else {
+            "减少关键词或去掉 --phrase 再试"
+        })
     } else {
         None
     }
@@ -771,7 +780,10 @@ pub fn handle_session_search(
     // Split on whitespace so a quoted "A B" behaves like two AND-matched keywords.
     let normalized = normalize_keywords(keywords, phrase);
     if normalized.is_empty() {
-        anyhow::bail!("Search requires at least one keyword");
+        anyhow::bail!(tr!(
+            "请至少输入一个关键词",
+            "Search requires at least one keyword"
+        ));
     }
     let keywords: Vec<&str> = normalized.iter().map(|k| k.as_str()).collect();
     let keywords = keywords.as_slice();
@@ -946,8 +958,15 @@ pub fn handle_session_search(
             !folded
         });
     }
-    let recycled_note = (folded_recycled > 0)
-        .then(|| format!("回收区另有 {folded_recycled} 个会话命中；加 --include-hidden 展开"));
+    // JSON keeps one wording whatever the interface language is.
+    let english = !json_output && !crate::i18n::is_zh();
+    let recycled_note = (folded_recycled > 0).then(|| {
+        if english {
+            format!("{folded_recycled} more matching sessions in the recycle store; add --include-hidden to show them")
+        } else {
+            format!("回收区另有 {folded_recycled} 个会话命中；加 --include-hidden 展开")
+        }
+    });
 
     // 6. Count totals
     let memory_match_count: usize = memory_results.iter().map(|r| r.matches.len()).sum();
@@ -967,15 +986,21 @@ pub fn handle_session_search(
         Vec::new()
     };
     let mut hint = (!full_match)
-        .then(|| search_zero_hint(keywords, phrase))
-        .flatten();
+        .then(|| search_zero_hint(keywords, phrase, english))
+        .flatten()
+        .map(str::to_string);
     if session_results.is_empty() && !ignored_sessions.is_empty() {
-        let ignored_hint = format!(
-            "有 {} 个会话所在的项目被忽略，没有参与搜索；加 --include-ignored 可一起搜",
-            ignored_sessions.len()
-        );
+        let count = ignored_sessions.len();
+        let ignored_hint = if english {
+            format!("{count} sessions belong to ignored projects and were not searched; add --include-ignored to search them too")
+        } else {
+            format!(
+                "有 {count} 个会话所在的项目被忽略，没有参与搜索；加 --include-ignored 可一起搜"
+            )
+        };
+        let separator = if english { "; " } else { "；" };
         hint = Some(match hint {
-            Some(hint) => format!("{hint}；{ignored_hint}"),
+            Some(hint) => format!("{hint}{separator}{ignored_hint}"),
             None => ignored_hint,
         });
     }
@@ -1066,9 +1091,19 @@ pub fn handle_session_search(
     };
 
     if total_matches == 0 {
-        println!("[0 results | query: \"{}\"]", query_display);
+        println!(
+            "{}",
+            tr!(
+                "[0 处命中 | 关键词: \"{}\"]",
+                "[0 results | query: \"{}\"]",
+                query_display
+            )
+        );
         if let Some(hint) = hint {
-            println!("{}", paint(format!("hint: {}", hint), |t| t.yellow()));
+            println!(
+                "{}",
+                paint(tr!("提示: {}", "hint: {}", hint), |t| t.yellow())
+            );
         }
         if let Some(note) = recycled_note {
             println!("[{note}]");
@@ -1080,33 +1115,54 @@ pub fn handle_session_search(
     // Header
     if memory_match_count > 0 && session_match_count > 0 {
         println!(
-            "[{} matches: {} in memory, {} in {} sessions | query: \"{}\"]",
-            total_matches, memory_match_count, session_match_count, total_sessions, query_display
+            "{}",
+            tr!(
+                "[共 {} 处命中：记忆文件 {} 处，会话 {} 处（{} 个会话） | 关键词: \"{}\"]",
+                "[{} matches: {} in memory, {} in {} sessions | query: \"{}\"]",
+                total_matches,
+                memory_match_count,
+                session_match_count,
+                total_sessions,
+                query_display
+            )
         );
     } else if memory_match_count > 0 {
         println!(
-            "[{} matches in memory | query: \"{}\"]",
-            memory_match_count, query_display
+            "{}",
+            tr!(
+                "[记忆文件 {} 处命中 | 关键词: \"{}\"]",
+                "[{} matches in memory | query: \"{}\"]",
+                memory_match_count,
+                query_display
+            )
         );
     } else {
         println!(
-            "[{} matches in {} sessions | query: \"{}\"]",
-            session_match_count, total_sessions, query_display
+            "{}",
+            tr!(
+                "[{} 处命中，{} 个会话 | 关键词: \"{}\"]",
+                "[{} matches in {} sessions | query: \"{}\"]",
+                session_match_count,
+                total_sessions,
+                query_display
+            )
         );
     }
     println!();
 
     let multi_keyword = keywords.len() > 1;
     let mode_label = |mode: &MatchMode| match mode {
-        MatchMode::And => format!("[AND] all of: {}", query_display),
-        MatchMode::Or => format!("[OR] any of: {}", query_display),
+        MatchMode::And => tr!("[AND] 全部命中: {}", "[AND] all of: {}", query_display),
+        MatchMode::Or => tr!("[OR] 部分命中: {}", "[OR] any of: {}", query_display),
     };
 
     // Memory results first
     if !shown_memory.is_empty() {
         println!(
             "{}",
-            paint("=== Memory ===".to_string(), |t| t.cyan().bold())
+            paint(tr!("=== 记忆文件 ===", "=== Memory ==="), |t| t
+                .cyan()
+                .bold())
         );
         let mut prev_mode: Option<&MatchMode> = None;
         for result in shown_memory {
@@ -1128,7 +1184,9 @@ pub fn handle_session_search(
         if !shown_memory.is_empty() {
             println!(
                 "{}",
-                paint("=== Sessions ===".to_string(), |t| t.cyan().bold())
+                paint(tr!("=== 会话 ===", "=== Sessions ==="), |t| t
+                    .cyan()
+                    .bold())
             );
         }
         let mut prev_mode: Option<&MatchMode> = None;
@@ -1155,9 +1213,10 @@ pub fn handle_session_search(
                 marker_prefix.push_str("⚡ ");
             }
             if result.current {
-                marker_prefix.push_str("(current) ");
+                marker_prefix.push_str(&tr!("(当前会话) ", "(current) "));
             }
-            let header = format!(
+            let header = tr!(
+                "--- {}[{}] {} | {} | {} | {} | {} 条 ---",
                 "--- {}[{}] {} | {} | {} | {} | {} msgs ---",
                 marker_prefix,
                 source_label(&result.summary.source),
@@ -1165,7 +1224,7 @@ pub fn handle_session_search(
                 result.summary.project_name,
                 result.summary.display_title(40),
                 time_str,
-                result.summary.message_count,
+                result.summary.message_count
             );
             println!("{}", paint(header, |t| t.dimmed()));
 
@@ -1182,7 +1241,14 @@ pub fn handle_session_search(
                 .len()
                 .saturating_sub(SHOWN_MATCHES_PER_SESSION);
             if hidden > 0 {
-                println!("  … +{} more in this session", hidden);
+                println!(
+                    "{}",
+                    tr!(
+                        "  … 本会话另有 {} 处",
+                        "  … +{} more in this session",
+                        hidden
+                    )
+                );
             }
             println!();
         }
@@ -1190,7 +1256,10 @@ pub fn handle_session_search(
 
     if !full_match {
         if let Some(hint) = hint {
-            println!("{}", paint(format!("hint: {}", hint), |t| t.yellow()));
+            println!(
+                "{}",
+                paint(tr!("提示: {}", "hint: {}", hint), |t| t.yellow())
+            );
         }
         print_search_fallback(&fallback, current_project.as_deref(), is_tty);
     }
@@ -1198,10 +1267,14 @@ pub fn handle_session_search(
     // Footer
     if total_sessions > shown_sessions.len() {
         println!(
-            "[showing {} of {} sessions | use -n {} to see more]",
-            shown_sessions.len(),
-            total_sessions,
-            total_sessions
+            "{}",
+            tr!(
+                "[显示 {} / {} 个会话 | 加 -n {} 查看全部]",
+                "[showing {} of {} sessions | use -n {} to see more]",
+                shown_sessions.len(),
+                total_sessions,
+                total_sessions
+            )
         );
     }
     if let Some(note) = recycled_note {
@@ -1220,11 +1293,15 @@ pub(super) fn print_search_fallback(
         return;
     }
     let heading = match project {
-        Some(p) => format!(
+        Some(p) => tr!(
+            "没有会话同时包含所有关键词。{} 的近期会话:",
             "No session matched every keyword. Recent sessions in {}:",
             p
         ),
-        None => "No session matched every keyword. Most recent sessions:".to_string(),
+        None => tr!(
+            "没有会话同时包含所有关键词。近期会话:",
+            "No session matched every keyword. Most recent sessions:"
+        ),
     };
     println!();
     if is_tty {
@@ -1239,13 +1316,17 @@ pub(super) fn print_search_fallback(
             .map(|t| format_compact_relative_time(t))
             .unwrap_or_else(|| "?".to_string());
         println!(
-            "--- [{}] {} | {} | {} | {} | {} msgs ---",
-            source_label(&s.source),
-            s.session_id,
-            s.project,
-            s.title,
-            time_str,
-            s.message_count
+            "{}",
+            tr!(
+                "--- [{}] {} | {} | {} | {} | {} 条 ---",
+                "--- [{}] {} | {} | {} | {} | {} msgs ---",
+                source_label(&s.source),
+                s.session_id,
+                s.project,
+                s.title,
+                time_str,
+                s.message_count
+            )
         );
         for msg in &s.recent_messages {
             println!("  • {}", msg);

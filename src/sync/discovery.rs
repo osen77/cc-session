@@ -9,6 +9,7 @@ use crate::filter::FilterConfig;
 use crate::parser::ConversationSession;
 use crate::path_security::{validate_directory_root, validate_regular_candidate};
 use crate::session_diagnostics::{is_subagent_transcript, legacy_walk_entry};
+use crate::tr;
 use crate::unchanged_files::UnchangedFiles;
 
 /// Threshold for warning about large conversation files (10 MB)
@@ -402,16 +403,23 @@ where
             if size >= LARGE_FILE_WARNING_THRESHOLD {
                 let size_mb = size as f64 / (1024.0 * 1024.0);
                 println!(
-                    "  {} Large conversation file detected: {} ({:.1} MB)",
-                    "⚠️ ".yellow().bold(),
-                    path.file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("unknown"),
-                    size_mb
+                    "{}",
+                    tr!(
+                        "  {} 会话文件较大: {}（{:.1} MB）",
+                        "  {} Large conversation file detected: {} ({:.1} MB)",
+                        "⚠️ ".yellow().bold(),
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("unknown"),
+                        size_mb
+                    )
                 );
                 println!(
                     "     {}",
-                    "Consider archiving or cleaning up this conversation to improve sync performance"
+                    tr!(
+                        "归档或清理这个会话可以加快同步",
+                        "Consider archiving or cleaning up this conversation to improve sync performance"
+                    )
                         .dimmed()
                 );
             }
@@ -615,9 +623,9 @@ pub(crate) fn check_directory_names(
         // Mixed mode - always inconsistent
         (
             false,
-            Some(format!(
+            Some(tr!(
                 "检测到混合目录格式：{} 个完整路径格式，{} 个项目名格式。\n\
-                 这可能导致数据重复。建议清理或统一目录格式。",
+                 这可能导致数据重复。建议清理或统一目录格式。", "Mixed directory formats found: {} full-path, {} project-name.\nThis may duplicate data. Clean up or settle on one format.",
                 full_path_dirs.len(),
                 project_name_dirs.len()
             )),
@@ -626,9 +634,9 @@ pub(crate) fn check_directory_names(
         // Config says project-name-only but repo has full paths
         (
             false,
-            Some(format!(
+            Some(tr!(
                 "配置为「多设备同步」模式，但同步仓库中存在 {} 个完整路径格式的目录。\n\
-                 建议清理这些目录或切换回「单设备备份」模式。",
+                 建议清理这些目录或切换回「单设备备份」模式。", "The mode is multi-device sync, but the sync repository has {} full-path directories.\nClean them up or switch back to single-device backup mode.",
                 full_path_dirs.len()
             )),
         )
@@ -636,9 +644,9 @@ pub(crate) fn check_directory_names(
         // Config says full path but repo has project names only
         (
             false,
-            Some(format!(
+            Some(tr!(
                 "配置为「单设备备份」模式，但同步仓库中存在 {} 个项目名格式的目录。\n\
-                 建议切换到「多设备同步」模式以保持一致。",
+                 建议切换到「多设备同步」模式以保持一致。", "The mode is single-device backup, but the sync repository has {} project-name directories.\nSwitch to multi-device sync mode to match.",
                 project_name_dirs.len()
             )),
         )

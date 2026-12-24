@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::config::ConfigManager;
+use crate::tr;
 
 /// Configuration file for non-interactive initialization.
 ///
@@ -92,11 +93,16 @@ fn default_sync_subdirectory() -> String {
 impl InitConfig {
     /// Load configuration from a TOML file.
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let content = fs::read_to_string(path.as_ref())
-            .with_context(|| format!("Failed to read config file: {}", path.as_ref().display()))?;
+        let content = fs::read_to_string(path.as_ref()).with_context(|| {
+            tr!(
+                "读取配置文件失败: {}",
+                "Failed to read config file: {}",
+                path.as_ref().display()
+            )
+        })?;
 
-        let config: InitConfig =
-            toml::from_str(&content).context("Failed to parse init config file")?;
+        let config: InitConfig = toml::from_str(&content)
+            .with_context(|| tr!("初始化配置文件格式有误", "Failed to parse init config file"))?;
 
         // Validate the config
         config.validate()?;
@@ -149,34 +155,36 @@ impl InitConfig {
         // Validate remote URL if provided
         if let Some(ref url) = self.remote_url {
             if !is_valid_git_url(url) {
-                return Err(anyhow::anyhow!(
-                    "Invalid git URL '{}'. Must start with 'https://', 'http://', 'git@', or 'ssh://'",
+                return Err(anyhow::anyhow!(tr!("无效的 git 地址 '{}'，必须以 https://、http://、git@ 或 ssh:// 开头", "Invalid git URL '{}'. Must start with 'https://', 'http://', 'git@', or 'ssh://'",
                     url
-                ));
+                )));
             }
         }
 
         // If clone is true, remote_url must be provided
         if self.clone && self.remote_url.is_none() {
-            return Err(anyhow::anyhow!(
+            return Err(anyhow::anyhow!(tr!(
+                "clone = true 时必须设置 remote_url",
                 "clone = true requires remote_url to be set"
-            ));
+            )));
         }
 
         // Validate SCM backend
         let backend = self.scm_backend.to_lowercase();
         if backend != "git" && backend != "mercurial" && backend != "hg" {
-            return Err(anyhow::anyhow!(
+            return Err(anyhow::anyhow!(tr!(
+                "无效的 scm_backend '{}'，可选 git 或 mercurial",
                 "Invalid scm_backend '{}'. Use 'git' or 'mercurial'.",
                 self.scm_backend
-            ));
+            )));
         }
 
         // LFS only works with git
         if self.enable_lfs && backend != "git" {
-            return Err(anyhow::anyhow!(
+            return Err(anyhow::anyhow!(tr!(
+                "enable_lfs = true 时 scm_backend 必须是 'git'",
                 "enable_lfs = true requires scm_backend = 'git'"
-            ));
+            )));
         }
 
         Ok(())

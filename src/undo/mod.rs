@@ -208,7 +208,7 @@ mod tests {
         assert!(result
             .unwrap_err()
             .to_string()
-            .contains("No pull operation found"));
+            .contains("没有可撤销的拉取记录"));
     }
 
     #[test]
@@ -251,7 +251,7 @@ mod tests {
 
         // Undo the pull
         let result = undo_pull(Some(history_path.clone()), Some(temp_dir.path())).unwrap();
-        assert!(result.contains("Successfully undone"));
+        assert!(result.contains("已撤销上一次拉取"));
 
         // Verify file is restored
         assert_eq!(fs::read_to_string(&file1).unwrap(), "original");
@@ -295,7 +295,7 @@ mod tests {
         assert!(result
             .unwrap_err()
             .to_string()
-            .contains("Snapshot file not found"));
+            .contains("找不到快照文件"));
     }
 
     #[test]
@@ -348,7 +348,7 @@ mod tests {
 
         // Undo the push
         let result = undo_push(temp_dir.path(), Some(history_path.clone())).unwrap();
-        assert!(result.contains("Successfully undone"));
+        assert!(result.contains("已撤销上一次推送"));
         assert!(result.contains(&initial_hash[..8]));
 
         // Verify we're back at the initial commit
@@ -370,7 +370,7 @@ mod tests {
         assert!(result
             .unwrap_err()
             .to_string()
-            .contains("No push operation found"));
+            .contains("没有可撤销的推送记录"));
     }
 
     #[test]
@@ -428,7 +428,7 @@ mod tests {
         assert!(result
             .unwrap_err()
             .to_string()
-            .contains("No commit hash found"));
+            .contains("没有提交号"));
     }
 
     #[test]
@@ -618,7 +618,7 @@ mod tests {
 
         // Undo the most recent pull
         let result = undo_pull(Some(history_path.clone()), Some(temp_dir.path())).unwrap();
-        assert!(result.contains("Successfully undone"));
+        assert!(result.contains("已撤销上一次拉取"));
 
         // Verify we now have 2 operations (the first pull and the push remain)
         let loaded = OperationHistory::from_path(Some(history_path.clone())).unwrap();
@@ -689,7 +689,7 @@ mod tests {
 
         // Undo the push
         let result = undo_push(temp_dir.path(), Some(history_path.clone())).unwrap();
-        assert!(result.contains("Successfully undone"));
+        assert!(result.contains("已撤销上一次推送"));
 
         // Verify we now have 1 operation (the pull remains)
         let loaded = OperationHistory::from_path(Some(history_path.clone())).unwrap();
@@ -725,7 +725,7 @@ mod tests {
 
         let error = undo_push(temp_dir.path(), Some(history_path.clone())).unwrap_err();
 
-        assert!(error.to_string().contains("Failed to reset repository"));
+        assert!(error.to_string().contains("仓库未能回到上一个提交"));
         assert_eq!(repo.current_commit_hash().unwrap(), initial_hash);
         assert_eq!(fs::read(&history_path).unwrap(), history_before);
         assert_eq!(fs::read(&snapshot_path).unwrap(), snapshot_before);

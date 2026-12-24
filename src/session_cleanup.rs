@@ -2,6 +2,7 @@
 //!
 //! Pure rules only: the handler gathers the facts and carries out the choice.
 
+use crate::tr;
 use chrono::{DateTime, Duration, Utc};
 use std::collections::BTreeMap;
 
@@ -55,14 +56,17 @@ pub(crate) enum Protection {
 }
 
 impl Protection {
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn text(self) -> String {
         match self {
-            Self::Current => "当前会话",
-            Self::Keep => "已标记保留",
-            Self::CustomTitle => "有自定义标题",
-            Self::Recent => "24 小时内有活动",
-            Self::Recycled => "回收区已有同 ID 会话",
-            Self::Duplicate => "多个文件使用同一 ID",
+            Self::Current => tr!("当前会话", "current session"),
+            Self::Keep => tr!("已标记保留", "marked as kept"),
+            Self::CustomTitle => tr!("有自定义标题", "custom title"),
+            Self::Recent => tr!("24 小时内有活动", "active in the last 24 hours"),
+            Self::Recycled => tr!(
+                "回收区已有同 ID 会话",
+                "same ID already in the recycle store"
+            ),
+            Self::Duplicate => tr!("多个文件使用同一 ID", "several files share the ID"),
         }
     }
 }
@@ -83,6 +87,24 @@ pub(crate) enum CleanupCategory {
 }
 
 impl CleanupCategory {
+    /// Shown to the user, in the interface language.
+    pub(crate) fn text(self) -> String {
+        match self {
+            Self::Named => tr!("指定的会话", "Named sessions"),
+            Self::Empty => tr!("空会话", "Empty sessions"),
+            Self::TemporaryCwd => tr!("临时目录", "Temporary directories"),
+            Self::ScriptShort => tr!("脚本调用", "Script runs"),
+            Self::ScriptLong => tr!("较长的脚本调用", "Longer script runs"),
+            Self::TemporaryLong => tr!(
+                "临时目录里的较长对话",
+                "Longer conversations in temporary directories"
+            ),
+            Self::MissingProject => tr!("项目目录已不存在", "Project directory is gone"),
+            Self::SmallProject => tr!("零散小项目", "Small scattered projects"),
+        }
+    }
+
+    /// `label` in the JSON output, the same in every language.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Named => "指定的会话",

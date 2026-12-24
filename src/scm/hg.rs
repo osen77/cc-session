@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::Scm;
+use crate::tr;
 
 /// Mercurial SCM implementation using the `hg` CLI.
 pub struct HgScm {
@@ -22,13 +23,14 @@ impl HgScm {
             .args(["init"])
             .current_dir(path)
             .output()
-            .context("Failed to run 'hg init'")?;
+            .with_context(|| tr!("无法运行 'hg init'", "Failed to run 'hg init'"))?;
 
         if !output.status.success() {
-            bail!(
+            bail!(tr!(
+                "hg init 失败: {}",
                 "hg init failed: {}",
                 String::from_utf8_lossy(&output.stderr)
-            );
+            ));
         }
 
         Ok(Self {
@@ -39,7 +41,11 @@ impl HgScm {
     /// Open an existing Mercurial repository.
     pub fn open(path: &Path) -> Result<Self> {
         if !path.join(".hg").exists() {
-            bail!("Not a Mercurial repository: {}", path.display());
+            bail!(tr!(
+                "不是 Mercurial 仓库: {}",
+                "Not a Mercurial repository: {}",
+                path.display()
+            ));
         }
         Ok(Self {
             path: path.to_path_buf(),
@@ -52,13 +58,14 @@ impl HgScm {
             .args(["clone", url])
             .arg(path)
             .output()
-            .context("Failed to run 'hg clone'")?;
+            .with_context(|| tr!("无法运行 'hg clone'", "Failed to run 'hg clone'"))?;
 
         if !output.status.success() {
-            bail!(
+            bail!(tr!(
+                "hg clone 失败: {}",
                 "hg clone failed: {}",
                 String::from_utf8_lossy(&output.stderr)
-            );
+            ));
         }
 
         Ok(Self {
@@ -72,14 +79,15 @@ impl HgScm {
             .args(args)
             .current_dir(&self.path)
             .output()
-            .with_context(|| format!("Failed to run 'hg {}'", args.join(" ")))?;
+            .with_context(|| tr!("无法运行 'hg {}'", "Failed to run 'hg {}'", args.join(" ")))?;
 
         if !output.status.success() {
-            bail!(
+            bail!(tr!(
+                "hg {} 失败: {}",
                 "hg {} failed: {}",
                 args.join(" "),
                 String::from_utf8_lossy(&output.stderr)
-            );
+            ));
         }
 
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -241,7 +249,9 @@ impl Scm for HgScm {
             .into_iter()
             .find(|(n, _)| n == name)
             .map(|(_, url)| url)
-            .ok_or_else(|| anyhow::anyhow!("Remote '{}' not found", name))
+            .ok_or_else(|| {
+                anyhow::anyhow!(tr!("没有名为 '{}' 的远端", "Remote '{}' not found", name))
+            })
     }
 
     fn set_remote_url(&self, name: &str, url: &str) -> Result<()> {

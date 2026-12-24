@@ -86,15 +86,15 @@ fn setup_applies_the_chosen_filters_to_the_first_sync() {
         &[
             ("选择同步模式", ENTER),
             ("仓库来源", ENTER),
-            ("远程仓库地址", &format!("{FAKE_URL}\r")),
-            ("本地备份目录", ENTER),
+            ("远端仓库地址", &format!("{FAKE_URL}\r")),
+            ("同步仓库存放位置", ENTER),
             ("同步范围:", ENTER),
-            ("确认以上配置", ENTER),
-            ("是否排除文件附件", ENTER),
-            ("是否排除旧对话", "y\r"),
-            ("排除多少天前的对话", ENTER),
+            ("确认以上设置", ENTER),
+            ("不同步附件", ENTER),
+            ("不同步较旧的会话", "y\r"),
+            ("不同步超过多少天的会话", ENTER),
             ("是否同步配置文件", "n\r"),
-            ("是否立即同步", "y\r"),
+            ("现在同步", "y\r"),
             ("同步方式:", "手动\r"),
         ],
     );
@@ -137,16 +137,16 @@ fn setup_clones_only_the_chosen_projects() {
         &[
             ("选择同步模式", ENTER),
             ("仓库来源", ENTER),
-            ("远程仓库地址", &format!("{FAKE_URL}\r")),
-            ("本地备份目录", ENTER),
+            ("远端仓库地址", &format!("{FAKE_URL}\r")),
+            ("同步仓库存放位置", ENTER),
             ("同步范围:", &format!("{DOWN}\r")),
-            ("确认以上配置", ENTER),
+            ("确认以上设置", ENTER),
             // Sorted by name, so the cursor starts on alpha.
             ("还要同步哪些项目", " \r"),
-            ("是否排除文件附件", ENTER),
-            ("是否排除旧对话", "n\r"),
+            ("不同步附件", ENTER),
+            ("不同步较旧的会话", "n\r"),
             ("是否同步配置文件", "n\r"),
-            ("是否立即同步", "y\r"),
+            ("现在同步", "y\r"),
             ("同步方式:", ENTER),
         ],
     );
@@ -407,10 +407,10 @@ fn batch_cleanup_outside_the_scope_removes_the_repository_copies() {
     laptop.session("alpha", "alpha-laptop", &["hi"]);
     let junk = untitled(&laptop);
     let menu: &[(&str, &str)] = &[
-        ("Select a project", "alpha\r"),
-        ("Cleanup [1]", "cleanup\r"),
-        ("Delete all 1 filtered", "y\r"),
-        ("Cleanup [0]", "exit\r"),
+        ("选择项目", "alpha\r"),
+        ("清理 [1]", "清理\r"),
+        ("删除这 1 个会话", "y\r"),
+        ("清理 [0]", "退出\r"),
     ];
 
     world.set_online(false);

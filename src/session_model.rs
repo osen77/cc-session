@@ -4,6 +4,7 @@ use crate::agy::{AgyDbSummary, AgySession};
 use crate::codex::CodexSession;
 use crate::omp::OmpSession;
 use crate::parser::ConversationSession;
+use crate::tr;
 use anyhow::Result;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -317,7 +318,7 @@ impl SessionSummary {
         self.last_activity
             .as_ref()
             .map(|ts| format_relative_time(ts))
-            .unwrap_or_else(|| "Unknown".to_string())
+            .unwrap_or_else(|| tr!("未知", "Unknown"))
     }
 
     pub(crate) fn source_kind(&self) -> Result<SessionSource> {
@@ -522,36 +523,36 @@ pub(crate) fn format_relative_time(timestamp: &str) -> String {
         if days == 0 {
             if hours == 0 {
                 if minutes <= 1 {
-                    "Just now".to_string()
+                    tr!("刚刚", "Just now")
                 } else {
-                    format!("{} min ago", minutes)
+                    tr!("{} 分钟前", "{} min ago", minutes)
                 }
             } else if hours == 1 {
-                "1 hour ago".to_string()
+                tr!("1 小时前", "1 hour ago")
             } else {
-                format!("{} hours ago", hours)
+                tr!("{} 小时前", "{} hours ago", hours)
             }
         } else if days == 1 {
-            "Yesterday".to_string()
+            tr!("昨天", "Yesterday")
         } else if days < 7 {
-            format!("{} days ago", days)
+            tr!("{} 天前", "{} days ago", days)
         } else if days < 30 {
             let weeks = days / 7;
             if weeks == 1 {
-                "1 week ago".to_string()
+                tr!("1 周前", "1 week ago")
             } else {
-                format!("{} weeks ago", weeks)
+                tr!("{} 周前", "{} weeks ago", weeks)
             }
         } else {
             let months = days / 30;
             if months == 1 {
-                "1 month ago".to_string()
+                tr!("1 个月前", "1 month ago")
             } else {
-                format!("{} months ago", months)
+                tr!("{} 个月前", "{} months ago", months)
             }
         }
     } else {
-        "Unknown".to_string()
+        tr!("未知", "Unknown")
     }
 }
 

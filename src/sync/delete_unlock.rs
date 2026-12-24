@@ -6,6 +6,7 @@
 //! process; every consumer re-checks the stored expiry timestamp.
 
 use crate::config::ConfigManager;
+use crate::tr;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -48,7 +49,10 @@ fn state_path() -> Result<PathBuf> {
 /// Pure function — no IO — so the guard is unit-testable without a real clock.
 fn compute_expiry(now: u64, minutes: u64) -> Result<u64> {
     if now == u64::MAX {
-        anyhow::bail!("系统时钟异常，无法开启删除放行窗口（请检查系统时间）");
+        anyhow::bail!(tr!(
+            "系统时钟异常，无法开启删除放行窗口（请检查系统时间）",
+            "The system clock is wrong, so the deletion window cannot be opened (check the system time)"
+        ));
     }
     Ok(now.saturating_add(minutes.saturating_mul(60)))
 }

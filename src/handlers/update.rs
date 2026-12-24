@@ -10,6 +10,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
+use crate::tr;
 use crate::BINARY_NAME;
 
 /// GitHub repository for releases.
@@ -97,14 +98,20 @@ pub fn fetch_latest_version() -> Result<String> {
         // Fallback to curl
         .or_else(|| fetch_with_curl(&url, REQUEST_TIMEOUT_SECS))
         .ok_or_else(|| {
-            anyhow::anyhow!(
+            anyhow::anyhow!(tr!(
+                "获取版本信息失败，可能是 GitHub API 次数用完了。\n\
+                 安装 gh CLI (https://cli.github.com) 并运行 'gh auth login' 可避免。",
                 "Failed to fetch release info. GitHub API rate limit may be exceeded.\n\
                  Install gh CLI (https://cli.github.com) and run 'gh auth login' to avoid this."
-            )
+            ))
         })?;
 
-    parse_tag_name(&response)
-        .ok_or_else(|| anyhow::anyhow!("Could not parse version from response"))
+    parse_tag_name(&response).ok_or_else(|| {
+        anyhow::anyhow!(tr!(
+            "无法识别返回的版本信息",
+            "Could not parse version from response"
+        ))
+    })
 }
 
 /// Compare version strings (v0.1.2 vs v0.1.1)
@@ -164,9 +171,10 @@ fn asset_name_for(os: &str, arch: &str, target_env: &str) -> Result<String> {
         ("macos", "aarch64", _) => format!("{BINARY_NAME}-macos-aarch64.tar.gz"),
         ("windows", "x86_64", _) => format!("{BINARY_NAME}-windows-x86_64.zip"),
         _ => {
-            return Err(anyhow::anyhow!(
+            return Err(anyhow::anyhow!(tr!(
+                "{os}/{arch}/{target_env} 不支持自动更新",
                 "Automatic updates are not available for {os}/{arch}/{target_env}"
-            ));
+            )));
         }
     };
     Ok(name)
@@ -189,10 +197,10 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
     let status = Command::new("curl")
         .args(["-fSL", "--progress-bar", "-o", dest.to_str().unwrap(), url])
         .status()
-        .context("Failed to execute curl")?;
+        .with_context(|| tr!("运行 curl 失败", "Failed to execute curl"))?;
 
     if !status.success() {
-        return Err(anyhow::anyhow!("Download failed"));
+        return Err(anyhow::anyhow!(tr!("下载失败", "Download failed")));
     }
 
     Ok(())
@@ -200,25 +208,31 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
 
 /// Download and replace the current binary
 fn download_and_replace(version: &str) -> Result<std::path::PathBuf> {
-    let current_exe = std::env::current_exe().context("Failed to get current executable path")?;
+    let current_exe = std::env::current_exe().with_context(|| {
+        tr!(
+            "获取当前程序路径失败",
+            "Failed to get current executable path"
+        )
+    })?;
     let asset_name = get_asset_name()?;
 
     let url = release_asset_url(version, &asset_name);
 
-    println!("{}", "📥 正在下载...".cyan());
+    println!("{}", tr!("📥 正在下载...", "📥 Downloading...").cyan());
 
     // Create temp directory
     let temp_dir = std::env::temp_dir().join(format!("{}-update-{}", BINARY_NAME, version));
     let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).context("Failed to create temp directory")?;
+    fs::create_dir_all(&temp_dir)
+        .with_context(|| tr!("创建临时目录失败", "Failed to create temp directory"))?;
 
     let archive_path = temp_dir.join(&asset_name);
     download_file(&url, &archive_path)?;
 
-    println!("{}", "✓ 下载完成".green());
+    println!("{}", tr!("✓ 下载完成", "✓ Downloaded").green());
 
     // Extract archive
-    println!("{}", "📦 正在解压...".cyan());
+    println!("{}", tr!("📦 正在解压...", "📦 Extracting...").cyan());
 
     #[cfg(not(windows))]
     {
@@ -231,10 +245,13 @@ fn download_and_replace(version: &str) -> Result<std::path::PathBuf> {
                 temp_dir.to_str().unwrap(),
             ])
             .status()
-            .context("Failed to execute tar")?;
+            .with_context(|| tr!("运行 tar 失败", "Failed to execute tar"))?;
 
         if !status.success() {
-            return Err(anyhow::anyhow!("Failed to extract archive"));
+            return Err(anyhow::anyhow!(tr!(
+                "解压失败",
+                "Failed to extract archive"
+            )));
         }
     }
 
@@ -251,10 +268,13 @@ fn download_and_replace(version: &str) -> Result<std::path::PathBuf> {
                 ),
             ])
             .status()
-            .context("Failed to execute PowerShell")?;
+            .with_context(|| tr!("运行 PowerShell 失败", "Failed to execute PowerShell"))?;
 
         if !status.success() {
-            return Err(anyhow::anyhow!("Failed to extract archive"));
+            return Err(anyhow::anyhow!(tr!(
+                "解压失败",
+                "Failed to extract archive"
+            )));
         }
     }
 
@@ -267,11 +287,14 @@ fn download_and_replace(version: &str) -> Result<std::path::PathBuf> {
     let new_binary = temp_dir.join(&binary_name_with_ext);
 
     if !new_binary.exists() {
-        return Err(anyhow::anyhow!("Binary not found in archive"));
+        return Err(anyhow::anyhow!(tr!(
+            "压缩包里没有找到程序文件",
+            "Binary not found in archive"
+        )));
     }
 
     // Replace binary
-    println!("{}", "📦 正在更新...".cyan());
+    println!("{}", tr!("📦 正在更新...", "📦 Installing...").cyan());
 
     #[cfg(windows)]
     {
@@ -282,14 +305,23 @@ fn download_and_replace(version: &str) -> Result<std::path::PathBuf> {
         let _ = fs::remove_file(&old_path);
 
         // Rename current to old
-        fs::rename(&current_exe, &old_path).context("Failed to rename current executable")?;
+        fs::rename(&current_exe, &old_path)
+            .with_context(|| tr!("重命名当前程序失败", "Failed to rename current executable"))?;
 
         // Copy new to current
-        fs::copy(&new_binary, &current_exe).context("Failed to install new executable")?;
+        fs::copy(&new_binary, &current_exe)
+            .with_context(|| tr!("安装新版本失败", "Failed to install new executable"))?;
 
-        println!("{}", "✓ 更新完成".green());
+        println!("{}", tr!("✓ 更新完成", "✓ Installed").green());
         println!();
-        println!("{}", "注意: 旧版本已保存为 .old 文件，可手动删除".yellow());
+        println!(
+            "{}",
+            tr!(
+                "旧版本已保存为 .old 文件，可手动删除",
+                "The old version was kept as a .old file; you can delete it"
+            )
+            .yellow()
+        );
     }
 
     #[cfg(not(windows))]
@@ -297,33 +329,40 @@ fn download_and_replace(version: &str) -> Result<std::path::PathBuf> {
         // On Unix/macOS, do not overwrite the running executable in place.
         // macOS can kill a Mach-O binary after an in-place overwrite because
         // code-signing state is cached by vnode/path. Install via a fresh inode.
-        let install_dir = current_exe
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("Current executable has no parent directory"))?;
+        let install_dir = current_exe.parent().ok_or_else(|| {
+            anyhow::anyhow!(tr!(
+                "找不到当前程序所在目录",
+                "Current executable has no parent directory"
+            ))
+        })?;
         let temp_install = install_dir.join(format!(".{}.new-{}", BINARY_NAME, std::process::id()));
         let backup_path = install_dir.join(format!("{}.old", BINARY_NAME));
 
         let _ = fs::remove_file(&temp_install);
-        fs::copy(&new_binary, &temp_install).context("Failed to stage new executable")?;
+        fs::copy(&new_binary, &temp_install)
+            .with_context(|| tr!("写入新版本失败", "Failed to stage new executable"))?;
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&temp_install, fs::Permissions::from_mode(0o755))
-                .context("Failed to set executable permission")?;
+            fs::set_permissions(&temp_install, fs::Permissions::from_mode(0o755)).with_context(
+                || tr!("设置可执行权限失败", "Failed to set executable permission"),
+            )?;
         }
 
         let _ = fs::remove_file(&backup_path);
-        fs::rename(&current_exe, &backup_path).context("Failed to move old executable aside")?;
+        fs::rename(&current_exe, &backup_path)
+            .with_context(|| tr!("移开旧版本失败", "Failed to move old executable aside"))?;
 
         if let Err(e) = fs::rename(&temp_install, &current_exe) {
             let _ = fs::rename(&backup_path, &current_exe);
-            return Err(e).context("Failed to install new executable");
+            return Err(e)
+                .with_context(|| tr!("安装新版本失败", "Failed to install new executable"));
         }
 
         let _ = fs::remove_file(&backup_path);
 
-        println!("{}", "✓ 更新完成".green());
+        println!("{}", tr!("✓ 更新完成", "✓ Installed").green());
     }
 
     // Cleanup temp directory
@@ -352,10 +391,18 @@ fn check_hook_drift_with(executable: &Path) {
 
 fn print_hook_drift_notification() {
     eprintln!();
-    eprintln!("{}", "Hook 配置需要更新".yellow());
     eprintln!(
         "{}",
-        format!("   运行 '{} hooks install' 更新", BINARY_NAME).yellow()
+        tr!("hook 配置需要更新", "Hook configuration needs an update").yellow()
+    );
+    eprintln!(
+        "{}",
+        tr!(
+            "   运行 '{} hooks install' 更新",
+            "   Run '{} hooks install' to update",
+            BINARY_NAME
+        )
+        .yellow()
     );
     eprintln!();
 }
@@ -365,50 +412,78 @@ pub fn handle_update(check_only: bool) -> Result<()> {
     let current = current_version();
 
     println!();
-    println!("{}", "🔄 检查更新".cyan().bold());
-    println!("   {} v{}", "当前版本:".cyan(), current);
+    println!(
+        "{}",
+        tr!("🔄 检查更新", "🔄 Checking for updates").cyan().bold()
+    );
+    println!(
+        "   {} v{}",
+        tr!("当前版本:", "Current version:").cyan(),
+        current
+    );
 
     let latest = match fetch_latest_version() {
         Ok(v) => v,
         Err(e) => {
-            println!("{} {}", "❌ 检查更新失败:".red(), e);
+            println!(
+                "{} {}",
+                tr!("❌ 检查更新失败:", "❌ Update check failed:").red(),
+                e
+            );
             return Err(e);
         }
     };
 
-    println!("   {} {}", "最新版本:".cyan(), latest);
+    println!(
+        "   {} {}",
+        tr!("最新版本:", "Latest version:").cyan(),
+        latest
+    );
     println!();
 
     if !is_newer(&latest, current) {
-        println!("{}", "✓ 已是最新版本".green());
+        println!("{}", tr!("✓ 已是最新版本", "✓ Already up to date").green());
         return Ok(());
     }
 
     println!(
         "{}",
-        format!("💡 发现新版本: {} → {}", current, latest)
-            .yellow()
-            .bold()
+        tr!(
+            "💡 发现新版本: {} → {}",
+            "💡 New version available: {} → {}",
+            current,
+            latest
+        )
+        .yellow()
+        .bold()
     );
     println!();
 
     if check_only {
         println!(
             "{}",
-            format!("运行 '{} update' 进行更新", BINARY_NAME).cyan()
+            tr!(
+                "运行 '{} update' 更新",
+                "Run '{} update' to install it",
+                BINARY_NAME
+            )
+            .cyan()
         );
         return Ok(());
     }
 
     // Confirm update
-    print!("{}", "是否立即更新? [Y/n] ".cyan());
+    print!(
+        "{}",
+        tr!("是否立即更新? [Y/n] ", "Update now? [Y/n] ").cyan()
+    );
     std::io::stdout().flush()?;
 
     let mut input = String::new();
     std::io::stdin().read_line(&mut input)?;
 
     if input.trim().to_lowercase() == "n" {
-        println!("{}", "已取消更新".yellow());
+        println!("{}", tr!("已取消更新", "Update cancelled").yellow());
         return Ok(());
     }
 
@@ -418,8 +493,8 @@ pub fn handle_update(check_only: bool) -> Result<()> {
     let installed_executable = download_and_replace(&latest)?;
 
     println!();
-    println!("{}", "🎉 更新成功！".green().bold());
-    println!("   新版本: {}", latest);
+    println!("{}", tr!("🎉 更新成功！", "🎉 Updated!").green().bold());
+    println!("{}", tr!("   新版本: {}", "   New version: {}", latest));
     println!();
 
     check_hook_drift_with(&installed_executable);
@@ -433,11 +508,22 @@ pub fn print_update_notification(new_version: &str) {
     eprintln!();
     eprintln!(
         "{}",
-        format!("💡 发现新版本 {} (当前 v{})", new_version, current).yellow()
+        tr!(
+            "💡 发现新版本 {} (当前 v{})",
+            "💡 New version {} available (current v{})",
+            new_version,
+            current
+        )
+        .yellow()
     );
     eprintln!(
         "{}",
-        format!("   运行 '{} update' 更新", BINARY_NAME).yellow()
+        tr!(
+            "   运行 '{} update' 更新",
+            "   Run '{} update' to install it",
+            BINARY_NAME
+        )
+        .yellow()
     );
     eprintln!();
 }

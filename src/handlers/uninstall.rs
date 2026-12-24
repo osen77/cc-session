@@ -8,11 +8,20 @@ use inquire::Confirm;
 
 use crate::config::ConfigManager;
 use crate::sync::MultiRepoState;
+use crate::tr;
 
 /// Run the uninstall flow
 pub fn handle_uninstall(force: bool) -> Result<()> {
     println!();
-    println!("{}", "🗑️  卸载 Claude Code Sync".red().bold());
+    println!(
+        "{}",
+        tr!(
+            "🗑️  卸载 Claude Code Sync",
+            "🗑️  Uninstall Claude Code Sync"
+        )
+        .red()
+        .bold()
+    );
     println!("{}", "━━━━━━━━━━━━━━━━━━━━━━━━━".red());
     println!();
 
@@ -24,56 +33,107 @@ pub fn handle_uninstall(force: bool) -> Result<()> {
     let current_exe = std::env::current_exe().ok();
 
     // Show what will be removed
-    println!("{}", "将要执行以下操作:".cyan());
-    println!("   1. 卸载 Claude Code hooks");
-    println!("   2. 删除 wrapper 脚本 (claude-sync)");
+    println!("{}", tr!("将要执行以下操作:", "This will:").cyan());
+    println!(
+        "{}",
+        tr!(
+            "   1. 移除 Claude Code hooks",
+            "   1. Remove Claude Code hooks"
+        )
+    );
+    println!(
+        "{}",
+        tr!(
+            "   2. 删除包装脚本 (claude-sync)",
+            "   2. Delete the wrapper script (claude-sync)"
+        )
+    );
     if let Some(ref dir) = config_dir {
-        println!("   3. 删除配置目录 ({})", dir.display());
+        println!(
+            "{}",
+            tr!(
+                "   3. 删除配置目录 ({})",
+                "   3. Delete the config directory ({})",
+                dir.display()
+            )
+        );
     }
     if let Some(ref repo) = sync_repo_path {
-        println!("   4. 删除同步仓库 ({}) [需单独确认]", repo.display());
+        println!(
+            "{}",
+            tr!(
+                "   4. 删除同步仓库 ({}) [需单独确认]",
+                "   4. Delete the sync repo ({}) [asks separately]",
+                repo.display()
+            )
+        );
     }
     if let Some(ref exe) = current_exe {
-        println!("   5. 删除 ccs 二进制 ({}) [需单独确认]", exe.display());
+        println!(
+            "{}",
+            tr!(
+                "   5. 删除 ccs 程序 ({}) [需单独确认]",
+                "   5. Delete the ccs binary ({}) [asks separately]",
+                exe.display()
+            )
+        );
     }
     println!();
 
     if !force {
-        let confirm = Confirm::new("确认卸载?")
+        let confirm = Confirm::new(&tr!("确认卸载?", "Uninstall?"))
             .with_default(false)
             .prompt()
             .unwrap_or(false);
 
         if !confirm {
-            println!("{}", "已取消卸载。".yellow());
+            println!("{}", tr!("已取消卸载。", "Uninstall cancelled.").yellow());
             return Ok(());
         }
         println!();
     }
 
     // Step 1: Uninstall hooks
-    println!("{}", "1. 卸载 hooks...".cyan());
+    println!("{}", tr!("1. 移除 hooks...", "1. Removing hooks...").cyan());
     match crate::handlers::hooks::handle_hooks_uninstall() {
         Ok(()) => {}
-        Err(e) => println!("   {} {}", "跳过:".yellow(), e),
+        Err(e) => println!("   {} {}", tr!("跳过:", "Skipped:").yellow(), e),
     }
 
     // Step 2: Remove wrapper
-    println!("{}", "2. 删除 wrapper 脚本...".cyan());
+    println!(
+        "{}",
+        tr!("2. 删除包装脚本...", "2. Deleting the wrapper script...").cyan()
+    );
     match crate::handlers::wrapper::handle_wrapper_uninstall() {
         Ok(()) => {}
-        Err(e) => println!("   {} {}", "跳过:".yellow(), e),
+        Err(e) => println!("   {} {}", tr!("跳过:", "Skipped:").yellow(), e),
     }
 
     // Step 3: Remove config directory
     if let Some(ref dir) = config_dir {
-        println!("{}", "3. 删除配置目录...".cyan());
+        println!(
+            "{}",
+            tr!("3. 删除配置目录...", "3. Deleting the config directory...").cyan()
+        );
         if dir.exists() {
-            std::fs::remove_dir_all(dir)
-                .with_context(|| format!("删除配置目录失败: {}", dir.display()))?;
+            std::fs::remove_dir_all(dir).with_context(|| {
+                tr!(
+                    "删除配置目录失败: {}",
+                    "Failed to delete the config directory: {}",
+                    dir.display()
+                )
+            })?;
             println!("   {} {}", "✓".green(), dir.display());
         } else {
-            println!("   {} 配置目录不存在，跳过", "!".yellow());
+            println!(
+                "{}",
+                tr!(
+                    "   {} 配置目录不存在，跳过",
+                    "   {} Config directory does not exist, skipped",
+                    "!".yellow()
+                )
+            );
         }
     }
 
@@ -81,24 +141,47 @@ pub fn handle_uninstall(force: bool) -> Result<()> {
     if let Some(ref repo) = sync_repo_path {
         if repo.exists() {
             println!();
-            println!("{}", "⚠️  同步仓库可能包含未推送的对话历史".yellow().bold());
-            println!("   路径: {}", repo.display());
+            println!(
+                "{}",
+                tr!(
+                    "⚠️  同步仓库里可能有未推送的会话",
+                    "⚠️  The sync repo may contain sessions that were never pushed"
+                )
+                .yellow()
+                .bold()
+            );
+            println!("{}", tr!("   路径: {}", "   Path: {}", repo.display()));
 
             let delete_repo = if force {
                 true
             } else {
-                Confirm::new("是否删除同步仓库?")
+                Confirm::new(&tr!("是否删除同步仓库?", "Delete the sync repo?"))
                     .with_default(false)
                     .prompt()
                     .unwrap_or(false)
             };
 
             if delete_repo {
-                std::fs::remove_dir_all(repo)
-                    .with_context(|| format!("删除同步仓库失败: {}", repo.display()))?;
-                println!("   {} 同步仓库已删除", "✓".green());
+                std::fs::remove_dir_all(repo).with_context(|| {
+                    tr!(
+                        "删除同步仓库失败: {}",
+                        "Failed to delete the sync repo: {}",
+                        repo.display()
+                    )
+                })?;
+                println!(
+                    "{}",
+                    tr!(
+                        "   {} 同步仓库已删除",
+                        "   {} Sync repo deleted",
+                        "✓".green()
+                    )
+                );
             } else {
-                println!("   {} 保留同步仓库", "!".yellow());
+                println!(
+                    "{}",
+                    tr!("   {} 保留同步仓库", "   {} Sync repo kept", "!".yellow())
+                );
             }
         }
     }
@@ -109,10 +192,14 @@ pub fn handle_uninstall(force: bool) -> Result<()> {
         let delete_binary = if force {
             true
         } else {
-            Confirm::new(&format!("是否删除 ccs 二进制 ({})?", exe.display()))
-                .with_default(false)
-                .prompt()
-                .unwrap_or(false)
+            Confirm::new(&tr!(
+                "是否删除 ccs 程序 ({})?",
+                "Delete the ccs binary ({})?",
+                exe.display()
+            ))
+            .with_default(false)
+            .prompt()
+            .unwrap_or(false)
         };
 
         if delete_binary {
@@ -127,16 +214,31 @@ pub fn handle_uninstall(force: bool) -> Result<()> {
                 }
             }
 
-            std::fs::remove_file(exe)
-                .with_context(|| format!("删除二进制失败: {}", exe.display()))?;
-            println!("   {} ccs 二进制已删除", "✓".green());
+            std::fs::remove_file(exe).with_context(|| {
+                tr!(
+                    "删除 ccs 程序失败: {}",
+                    "Failed to delete the binary: {}",
+                    exe.display()
+                )
+            })?;
+            println!(
+                "{}",
+                tr!(
+                    "   {} ccs 程序已删除",
+                    "   {} ccs binary deleted",
+                    "✓".green()
+                )
+            );
         } else {
-            println!("   {} 保留 ccs 二进制", "!".yellow());
+            println!(
+                "{}",
+                tr!("   {} 保留 ccs 程序", "   {} ccs binary kept", "!".yellow())
+            );
         }
     }
 
     println!();
-    println!("{}", "✓ 卸载完成".green().bold());
+    println!("{}", tr!("✓ 卸载完成", "✓ Uninstalled").green().bold());
     println!();
 
     Ok(())

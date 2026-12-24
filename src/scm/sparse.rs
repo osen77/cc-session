@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::git::GitScm;
+use crate::tr;
 
 /// Operations on a repository whose working tree may hold only some directories.
 pub trait SparseCheckout {
@@ -65,11 +66,12 @@ impl GitScm {
     fn run_git_bytes(&self, args: &[&str]) -> Result<Vec<u8>> {
         let output = self.run_git_output(args)?;
         if !output.status.success() {
-            return Err(anyhow!(
+            return Err(anyhow!(tr!(
+                "git {} 失败: {}",
                 "git {} failed: {}",
                 args.join(" "),
                 String::from_utf8_lossy(&output.stderr).trim()
-            ));
+            )));
         }
         Ok(output.stdout)
     }
@@ -96,9 +98,8 @@ impl SparseCheckout for GitScm {
         }
         anyhow::ensure!(
             self.config_bool("core.sparseCheckoutCone")? != Some(false),
-            "同步仓库用了自定义的稀疏检出规则，ccs 无法判断哪些项目被隐藏；\
-             请先在仓库里运行 `git sparse-checkout disable`"
-        );
+            tr!("同步仓库用了自定义的稀疏检出规则，ccs 无法判断哪些项目被隐藏；\
+             请先在仓库里运行 `git sparse-checkout disable`", "The sync repository uses custom sparse-checkout rules, so ccs cannot tell which projects are hidden; run `git sparse-checkout disable` in the repository first"));
         Ok(true)
     }
 
@@ -133,12 +134,23 @@ impl SparseCheckout for GitScm {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .context("Failed to run 'git sparse-checkout set'")?;
+            .with_context(|| {
+                tr!(
+                    "无法运行 'git sparse-checkout set'",
+                    "Failed to run 'git sparse-checkout set'"
+                )
+            })?;
         let mut stdin = child.stdin.take().context("git stdin unavailable")?;
         stdin.write_all(lines.join("\n").as_bytes())?;
         drop(stdin);
         let status = child.wait()?;
-        anyhow::ensure!(status.success(), "git sparse-checkout set failed: {status}");
+        anyhow::ensure!(
+            status.success(),
+            tr!(
+                "git sparse-checkout set 失败: {status}",
+                "git sparse-checkout set failed: {status}"
+            )
+        );
         Ok(())
     }
 

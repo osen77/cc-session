@@ -2,6 +2,7 @@ use crate::atomic_file::{persist_json_atomic, FileLock};
 use crate::filter::SessionMaintenanceSettings;
 use crate::session_maintenance::classifier::{Classification, ClassificationDecision, ReasonCode};
 use crate::session_model::{claude_session_id_from_path, SessionIdentity, SessionSource};
+use crate::tr;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -375,7 +376,10 @@ impl StateStore {
                 .iter()
                 .any(|mapping| relative.starts_with(&mapping.project_dir))
         {
-            anyhow::bail!("maintenance mutation is not supported for externally stored Claude projects");
+            anyhow::bail!(tr!(
+                "Claude 项目存放在外部位置，不支持自动维护改动",
+                "maintenance mutation is not supported for externally stored Claude projects"
+            ));
         }
         Ok(())
     }

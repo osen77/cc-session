@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::conflict::{Conflict, ConflictResolution};
+use crate::tr;
 
 /// Report of sync conflicts encountered during Claude Code synchronization
 ///
@@ -143,35 +144,69 @@ impl ConflictReport {
     pub fn to_markdown(&self) -> String {
         let mut output = String::new();
 
-        output.push_str("# Claude Code Sync Conflict Report\n\n");
-        output.push_str(&format!("**Generated:** {}\n", self.timestamp));
-        output.push_str(&format!(
+        output.push_str(&tr!(
+            "# Claude Code 同步冲突报告\n\n",
+            "# Claude Code Sync Conflict Report\n\n"
+        ));
+        output.push_str(&tr!(
+            "**生成时间:** {}\n",
+            "**Generated:** {}\n",
+            self.timestamp
+        ));
+        output.push_str(&tr!(
+            "**冲突总数:** {}\n\n",
             "**Total Conflicts:** {}\n\n",
             self.total_conflicts
         ));
 
         if self.conflicts.is_empty() {
-            output.push_str("No conflicts detected.\n");
+            output.push_str(&tr!("没有冲突。\n", "No conflicts detected.\n"));
             return output;
         }
 
-        output.push_str("## Conflicts\n\n");
+        output.push_str(&tr!("## 冲突\n\n", "## Conflicts\n\n"));
 
         for (i, conflict) in self.conflicts.iter().enumerate() {
-            output.push_str(&format!(
+            output.push_str(&tr!(
+                "### {}. 会话: `{}`\n\n",
                 "### {}. Session: `{}`\n\n",
                 i + 1,
                 conflict.session_id
             ));
-            output.push_str(&format!("- **Resolution:** {}\n", conflict.resolution));
-            output.push_str(&format!("- **Local File:** `{}`\n", conflict.local_file));
-            output.push_str(&format!("  - Messages: {}\n", conflict.local_messages));
-            output.push_str(&format!("  - Last Updated: {}\n", conflict.local_timestamp));
-            output.push_str(&format!("- **Remote File:** `{}`\n", conflict.remote_file));
-            output.push_str(&format!("  - Messages: {}\n", conflict.remote_messages));
-            output.push_str(&format!(
+            output.push_str(&tr!(
+                "- **处理方式:** {}\n",
+                "- **Resolution:** {}\n",
+                display_text(&conflict.resolution)
+            ));
+            output.push_str(&tr!(
+                "- **本机文件:** `{}`\n",
+                "- **Local File:** `{}`\n",
+                conflict.local_file
+            ));
+            output.push_str(&tr!(
+                "  - 消息数: {}\n",
+                "  - Messages: {}\n",
+                conflict.local_messages
+            ));
+            output.push_str(&tr!(
+                "  - 最近更新: {}\n",
                 "  - Last Updated: {}\n",
-                conflict.remote_timestamp
+                display_text(&conflict.local_timestamp)
+            ));
+            output.push_str(&tr!(
+                "- **远端文件:** `{}`\n",
+                "- **Remote File:** `{}`\n",
+                conflict.remote_file
+            ));
+            output.push_str(&tr!(
+                "  - 消息数: {}\n",
+                "  - Messages: {}\n",
+                conflict.remote_messages
+            ));
+            output.push_str(&tr!(
+                "  - 最近更新: {}\n",
+                "  - Last Updated: {}\n",
+                display_text(&conflict.remote_timestamp)
             ));
             output.push('\n');
         }
@@ -186,40 +221,79 @@ impl ConflictReport {
 
     /// Print a colored console summary
     pub fn print_summary(&self) {
-        println!("\n{}", "=== Conflict Report ===".bold().cyan());
-        println!("{}: {}", "Timestamp".bold(), self.timestamp);
+        println!(
+            "\n{}",
+            tr!("=== 冲突报告 ===", "=== Conflict Report ===")
+                .bold()
+                .cyan()
+        );
+        println!("{}: {}", tr!("时间", "Timestamp").bold(), self.timestamp);
         println!(
             "{}: {}",
-            "Total Conflicts".bold(),
+            tr!("冲突总数", "Total Conflicts").bold(),
             self.total_conflicts.to_string().yellow()
         );
 
         if self.conflicts.is_empty() {
-            println!("\n{}", "No conflicts detected!".green());
+            println!("\n{}", tr!("没有冲突", "No conflicts detected!").green());
             return;
         }
 
-        println!("\n{}", "Conflicts:".bold());
+        println!("\n{}", tr!("冲突:", "Conflicts:").bold());
         for (i, conflict) in self.conflicts.iter().enumerate() {
             println!(
                 "\n{}. {}: {}",
                 (i + 1).to_string().cyan(),
-                "Session".bold(),
+                tr!("会话", "Session").bold(),
                 conflict.session_id.yellow()
             );
             println!(
                 "   {}: {}",
-                "Resolution".bold(),
-                conflict.resolution.green()
+                tr!("处理方式", "Resolution").bold(),
+                display_text(&conflict.resolution).green()
             );
-            println!("   {}", "Local:".bold());
-            println!("     File: {}", conflict.local_file);
-            println!("     Messages: {}", conflict.local_messages);
-            println!("     Updated: {}", conflict.local_timestamp);
-            println!("   {}", "Remote:".bold());
-            println!("     File: {}", conflict.remote_file);
-            println!("     Messages: {}", conflict.remote_messages);
-            println!("     Updated: {}", conflict.remote_timestamp);
+            println!("   {}", tr!("本机:", "Local:").bold());
+            println!(
+                "{}",
+                tr!("     文件: {}", "     File: {}", conflict.local_file)
+            );
+            println!(
+                "{}",
+                tr!(
+                    "     消息数: {}",
+                    "     Messages: {}",
+                    conflict.local_messages
+                )
+            );
+            println!(
+                "{}",
+                tr!(
+                    "     更新于: {}",
+                    "     Updated: {}",
+                    display_text(&conflict.local_timestamp)
+                )
+            );
+            println!("   {}", tr!("远端:", "Remote:").bold());
+            println!(
+                "{}",
+                tr!("     文件: {}", "     File: {}", conflict.remote_file)
+            );
+            println!(
+                "{}",
+                tr!(
+                    "     消息数: {}",
+                    "     Messages: {}",
+                    conflict.remote_messages
+                )
+            );
+            println!(
+                "{}",
+                tr!(
+                    "     更新于: {}",
+                    "     Updated: {}",
+                    display_text(&conflict.remote_timestamp)
+                )
+            );
         }
         println!();
     }
@@ -229,15 +303,25 @@ impl ConflictReport {
         let content = match format.to_lowercase().as_str() {
             "json" => self.to_json()?,
             "markdown" | "md" => self.to_markdown(),
-            _ => return Err(anyhow::anyhow!("Unsupported format: {format}")),
+            _ => {
+                return Err(anyhow::anyhow!(tr!(
+                    "不支持的格式: {format}",
+                    "Unsupported format: {format}"
+                )))
+            }
         };
 
-        fs::write(path, content)
-            .with_context(|| format!("Failed to write report to {}", path.display()))?;
+        fs::write(path, content).with_context(|| {
+            tr!(
+                "无法写入报告 {}",
+                "Failed to write report to {}",
+                path.display()
+            )
+        })?;
 
         println!(
             "{} {}",
-            "Report saved to:".green().bold(),
+            tr!("报告已保存到:", "Report saved to:").green().bold(),
             path.display().to_string().cyan()
         );
 
@@ -278,11 +362,16 @@ pub fn load_latest_report() -> Result<ConflictReport> {
         });
     }
 
-    let content = fs::read_to_string(&report_path)
-        .with_context(|| format!("Failed to read report from {}", report_path.display()))?;
+    let content = fs::read_to_string(&report_path).with_context(|| {
+        tr!(
+            "无法读取报告 {}",
+            "Failed to read report from {}",
+            report_path.display()
+        )
+    })?;
 
-    let report: ConflictReport =
-        serde_json::from_str(&content).context("Failed to parse conflict report")?;
+    let report: ConflictReport = serde_json::from_str(&content)
+        .with_context(|| tr!("无法解析冲突报告", "Failed to parse conflict report"))?;
 
     Ok(report)
 }
@@ -295,8 +384,13 @@ pub fn save_conflict_report(report: &ConflictReport) -> Result<()> {
     let report_path = sync_state_path.join("latest-conflict-report.json");
     let content = report.to_json()?;
 
-    fs::write(&report_path, content)
-        .with_context(|| format!("Failed to write report to {}", report_path.display()))?;
+    fs::write(&report_path, content).with_context(|| {
+        tr!(
+            "无法写入报告 {}",
+            "Failed to write report to {}",
+            report_path.display()
+        )
+    })?;
 
     Ok(())
 }
@@ -304,6 +398,31 @@ pub fn save_conflict_report(report: &ConflictReport) -> Result<()> {
 /// Get the sync state directory
 fn get_sync_state_dir() -> Result<std::path::PathBuf> {
     crate::config::ConfigManager::config_dir()
+}
+
+/// The report file keeps one fixed wording, so an old report reads right after the
+/// language changes. Texts not written by [`ConflictReport::from_conflicts`] pass through.
+fn display_text(stored: &str) -> String {
+    if !crate::i18n::is_zh() {
+        return stored.to_string();
+    }
+    let between = |start: &str, end: &str| stored.strip_prefix(start)?.strip_suffix(end);
+    if let Some((messages, branches)) =
+        between("Smart merged (", " branches)").and_then(|counts| counts.split_once(" messages, "))
+    {
+        return format!("智能合并（{messages} 条消息，{branches} 个分支）");
+    }
+    if let Some(copy) = between("Keep both (remote renamed to ", ")") {
+        return format!("两份都保留（远端另存为 {copy}）");
+    }
+    match stored {
+        "Keep local" => "保留本机版本",
+        "Remote copy requested (active local preserved)" => "远端另存一份（本机会话不变）",
+        "Pending" => "待处理",
+        "unknown" => "未知",
+        other => other,
+    }
+    .to_string()
 }
 
 #[cfg(test)]
@@ -326,8 +445,8 @@ mod tests {
         };
 
         let markdown = report.to_markdown();
-        assert!(markdown.contains("# Claude Code Sync Conflict Report"));
-        assert!(markdown.contains("No conflicts detected"));
+        assert!(markdown.contains("# Claude Code 同步冲突报告"));
+        assert!(markdown.contains("没有冲突"));
     }
 
     #[test]
@@ -340,5 +459,54 @@ mod tests {
 
         let json = report.to_json().unwrap();
         assert!(json.contains("total_conflicts"));
+    }
+
+    #[test]
+    fn stored_resolutions_are_translated_only_for_display() {
+        let conflict = |resolution| Conflict {
+            session_id: "s".to_string(),
+            local_file: "l.jsonl".into(),
+            remote_file: "r.jsonl".into(),
+            local_timestamp: None,
+            remote_timestamp: None,
+            local_message_count: 1,
+            remote_message_count: 1,
+            local_hash: String::new(),
+            remote_hash: String::new(),
+            resolution,
+        };
+        let report = ConflictReport::from_conflicts(&[
+            conflict(ConflictResolution::SmartMerge {
+                merged_entries: Vec::new(),
+                stats: crate::merge::MergeStats::default(),
+            }),
+            conflict(ConflictResolution::KeepBoth {
+                renamed_remote_file: "copy.jsonl".into(),
+            }),
+            conflict(ConflictResolution::KeepLocal),
+            conflict(ConflictResolution::KeepRemote),
+            conflict(ConflictResolution::Pending),
+        ]);
+
+        let json = report.to_json().unwrap();
+        for stored in ["Smart merged (0", "Keep both (", "Keep local", "Pending"] {
+            assert!(json.contains(stored), "{json}");
+        }
+        let shown: Vec<String> = report
+            .conflicts
+            .iter()
+            .map(|detail| display_text(&detail.resolution))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "智能合并（0 条消息，0 个分支）",
+                "两份都保留（远端另存为 copy.jsonl）",
+                "保留本机版本",
+                "远端另存一份（本机会话不变）",
+                "待处理",
+            ]
+        );
+        assert_eq!(display_text("2026-01-01T00:00:00Z"), "2026-01-01T00:00:00Z");
     }
 }

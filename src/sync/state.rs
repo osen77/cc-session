@@ -3,7 +3,25 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
+use crate::tr;
 use crate::BINARY_NAME;
+
+/// No sync repository has been set up on this device. A type of its own, so that callers
+/// need not recognise the message.
+#[derive(Debug)]
+pub struct NotInitialized;
+
+impl std::fmt::Display for NotInitialized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::tr!(
+            "尚未初始化同步，请先运行 '{} init'。",
+            "Sync not initialized. Run '{} init' first.",
+            BINARY_NAME
+        ))
+    }
+}
+
+impl std::error::Error for NotInitialized {}
 
 /// Sync state and configuration
 ///
@@ -93,10 +111,7 @@ impl SyncState {
         let state_path = Self::state_file_path()?;
 
         if !state_path.exists() {
-            return Err(anyhow!(
-                "Sync not initialized. Run '{} init' first.",
-                BINARY_NAME
-            ));
+            return Err(NotInitialized.into());
         }
 
         let content = fs::read_to_string(&state_path).context("Failed to read sync state")?;
@@ -113,10 +128,11 @@ impl SyncState {
                         last_synced_commit: None,
                     });
                 } else {
-                    return Err(anyhow!(
+                    return Err(anyhow!(tr!(
+                        "状态文件中没有当前仓库 '{}'",
                         "Active repository '{}' not found in state",
                         multi_state.active_repo
-                    ));
+                    )));
                 }
             }
         }
@@ -215,10 +231,7 @@ impl MultiRepoState {
         let state_path = SyncState::state_file_path()?;
 
         if !state_path.exists() {
-            return Err(anyhow!(
-                "Sync not initialized. Run '{} init' first.",
-                BINARY_NAME
-            ));
+            return Err(NotInitialized.into());
         }
 
         let content = fs::read_to_string(&state_path).context("Failed to read sync state")?;
@@ -291,7 +304,11 @@ impl MultiRepoState {
     /// Add a new repository
     pub fn add_repo(&mut self, config: RepoConfig) -> Result<()> {
         if self.repos.contains_key(&config.name) {
-            return Err(anyhow!("Repository '{}' already exists", config.name));
+            return Err(anyhow!(tr!(
+                "仓库 '{}' 已存在",
+                "Repository '{}' already exists",
+                config.name
+            )));
         }
         self.repos.insert(config.name.clone(), config);
         Ok(())
@@ -300,13 +317,18 @@ impl MultiRepoState {
     /// Remove a repository by name
     pub fn remove_repo(&mut self, name: &str) -> Result<()> {
         if name == self.active_repo {
-            return Err(anyhow!(
+            return Err(anyhow!(tr!(
+                "不能移除正在使用的仓库 '{}'，请先切换到其他仓库。",
                 "Cannot remove active repository '{}'. Switch to another repo first.",
                 name
-            ));
+            )));
         }
         if self.repos.remove(name).is_none() {
-            return Err(anyhow!("Repository '{}' not found", name));
+            return Err(anyhow!(tr!(
+                "没有名为 '{}' 的仓库",
+                "Repository '{}' not found",
+                name
+            )));
         }
         Ok(())
     }
@@ -314,7 +336,11 @@ impl MultiRepoState {
     /// Switch to a different active repository
     pub fn switch_active(&mut self, name: &str) -> Result<()> {
         if !self.repos.contains_key(name) {
-            return Err(anyhow!("Repository '{}' not found", name));
+            return Err(anyhow!(tr!(
+                "没有名为 '{}' 的仓库",
+                "Repository '{}' not found",
+                name
+            )));
         }
         self.active_repo = name.to_string();
         Ok(())

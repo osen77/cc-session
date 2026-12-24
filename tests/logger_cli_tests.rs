@@ -197,7 +197,7 @@ fn test_file_logging_fallback_warning_is_visible_once() {
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
-        stderr.matches("WARNING: file logging unavailable").count(),
+        stderr.matches("警告: 无法写日志文件").count(),
         1,
         "expected one file logging warning, got stderr: {stderr}"
     );
@@ -245,7 +245,7 @@ fn test_concurrent_file_logger_initialization_rotates_without_losing_either_proc
     for output in [first_output, second_output] {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            !stderr.contains("file logging unavailable"),
+            !stderr.contains("无法写日志文件"),
             "unexpected file logging fallback: {stderr}"
         );
     }
@@ -312,7 +312,7 @@ fn test_symlink_log_file_is_rejected_without_writing_external_target() {
     assert_eq!(std::fs::read(&target).unwrap(), b"external-before");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
-        stderr.matches("WARNING: file logging unavailable").count(),
+        stderr.matches("警告: 无法写日志文件").count(),
         1
     );
     assert!(!stderr.contains(link.to_string_lossy().as_ref()));

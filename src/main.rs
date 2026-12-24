@@ -944,7 +944,23 @@ fn parse_cli() -> Cli {
     std::process::exit(error.exit_code());
 }
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            let details = format!("{error:?}");
+            let details = if i18n::is_zh() {
+                details.replacen("\n\nCaused by:\n", "\n\n原因:\n", 1)
+            } else {
+                details
+            };
+            eprintln!("{}", tr!("错误: {details}", "Error: {details}"));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
     // Parse CLI arguments before initializing logging so logger options are available.
     let cli = parse_cli();
     if (matches!(
@@ -971,7 +987,7 @@ fn main() -> Result<()> {
     };
 
     if let Some(warning) = &logger_status.warning {
-        eprintln!("WARNING: {warning}");
+        eprintln!("{}", tr!("警告: {warning}", "WARNING: {warning}"));
     }
 
     // Reports skipped files once, when the command ends.
@@ -1084,7 +1100,10 @@ fn main() -> Result<()> {
             } else if clone {
                 // Clone mode: requires remote URL
                 let remote_url = remote.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!("--clone requires --remote <URL> to be specified")
+                    anyhow::anyhow!(tr!(
+                        "--clone 需要同时提供 --remote <URL>",
+                        "--clone requires --remote <URL> to be specified"
+                    ))
                 })?;
 
                 // Determine clone destination
@@ -1096,7 +1115,13 @@ fn main() -> Result<()> {
 
                 println!(
                     "{}",
-                    format!("Cloning from {} to {}...", remote_url, clone_path.display()).cyan()
+                    tr!(
+                        "正在从 {} 克隆到 {}...",
+                        "Cloning from {} to {}...",
+                        remote_url,
+                        clone_path.display()
+                    )
+                    .cyan()
                 );
 
                 scm::clone(remote_url, &clone_path)?;
@@ -1108,7 +1133,12 @@ fn main() -> Result<()> {
                     filter::FilterConfig::default().save()?;
                 }
 
-                println!("{}", "Clone and initialization complete!".green().bold());
+                println!(
+                    "{}",
+                    tr!("克隆并初始化完成", "Clone and initialization complete!")
+                        .green()
+                        .bold()
+                );
             } else if let Some(local_path) = local {
                 // Use CLI args for init (local path)
                 sync::init_sync_repo(&local_path, remote.as_deref())?;
@@ -1118,7 +1148,8 @@ fn main() -> Result<()> {
 
                 println!(
                     "{}",
-                    format!(
+                    tr!(
+                        "正在从 {} 克隆到 {}...",
                         "Cloning from {} to {}...",
                         remote_url,
                         default_path.display()
@@ -1135,7 +1166,12 @@ fn main() -> Result<()> {
                     filter::FilterConfig::default().save()?;
                 }
 
-                println!("{}", "Clone and initialization complete!".green().bold());
+                println!(
+                    "{}",
+                    tr!("克隆并初始化完成", "Clone and initialization complete!")
+                        .green()
+                        .bold()
+                );
             } else {
                 // No args provided, try config file first, then fall back to setup wizard
                 if !try_init_from_config()? {

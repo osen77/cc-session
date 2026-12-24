@@ -36,6 +36,7 @@ pub enum SyncOperation {
 
 impl SyncOperation {
     /// Returns a human-readable string representation
+    #[allow(dead_code)] // Public API.
     pub fn as_str(&self) -> &str {
         match self {
             SyncOperation::Added => "added",

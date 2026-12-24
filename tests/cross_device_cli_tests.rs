@@ -248,7 +248,7 @@ fn sessions_excluded_by_local_filters_do_not_stop_sync() {
     main.session("alpha", "alpha-new", &["new"]);
 
     let output = main.ok(&["sync"]);
-    assert!(output.contains("excluded by local filters"), "{output}");
+    assert!(output.contains("被本机过滤规则排除"), "{output}");
     let files = world.remote_files();
     assert!(files.contains("projects/alpha/alpha-new.jsonl"));
     assert!(files.contains("projects/alpha/alpha-1.jsonl"));
@@ -275,7 +275,7 @@ fn namesake_projects_do_not_stop_sync() {
 
     // Two candidates and a cwd of another device: skipped and reported, not guessed.
     let output = main.ok(&["sync"]);
-    assert!(output.contains("share the name): alpha"), "{output}");
+    assert!(output.contains("本机有多个同名项目）: alpha"), "{output}");
     assert!(!twin.join("from-laptop.jsonl").exists());
     let files = world.remote_files();
     assert!(files.contains("projects/alpha/twin.jsonl"), "{files:?}");
@@ -340,12 +340,12 @@ fn a_device_that_cannot_reach_the_remote_says_so() {
     main.session("alpha", "alpha-offline", &["offline"]);
     for command in [&["pull"][..], &["sync"], &["push", "--no-config"]] {
         let output = main.fails(command);
-        assert!(!output.contains("Sync Complete"), "{output}");
+        assert!(!output.contains("同步完成"), "{output}");
     }
     // The offline push committed; with nothing new to commit it must still go out.
     fs::rename(&away, world.remote()).unwrap();
     let output = main.ok(&["push", "--no-config"]);
-    assert!(output.contains("No changes to commit"), "{output}");
+    assert!(output.contains("没有要提交的改动"), "{output}");
     assert!(world
         .remote_files()
         .contains("projects/alpha/alpha-offline.jsonl"));

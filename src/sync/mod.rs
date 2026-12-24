@@ -20,9 +20,10 @@ pub use init::{init_from_onboarding, init_sync_repo};
 pub use pull::pull_history;
 pub use push::push_history;
 pub use remote::{remove_remote, set_remote, show_remote};
-pub use state::{MultiRepoState, RepoConfig, SyncState};
+pub use state::{MultiRepoState, NotInitialized, RepoConfig, SyncState};
 pub use status::show_status;
 
+use crate::tr;
 use anyhow::Result;
 use colored::Colorize;
 
@@ -41,9 +42,21 @@ pub fn sync_bidirectional(
     use crate::VerbosityLevel;
 
     if verbosity != VerbosityLevel::Quiet {
-        println!("{}", "=== Bidirectional Sync ===".bold().cyan());
+        println!(
+            "{}",
+            tr!("=== 双向同步 ===", "=== Bidirectional Sync ===")
+                .bold()
+                .cyan()
+        );
         println!();
-        println!("{}", "Step 1: Pulling remote changes...".bold());
+        println!(
+            "{}",
+            tr!(
+                "第 1 步: 拉取远端更新...",
+                "Step 1: Pulling remote changes..."
+            )
+            .bold()
+        );
     }
 
     // First, pull remote changes
@@ -51,7 +64,14 @@ pub fn sync_bidirectional(
 
     if verbosity != VerbosityLevel::Quiet {
         println!();
-        println!("{}", "Step 2: Pushing local changes...".bold());
+        println!(
+            "{}",
+            tr!(
+                "第 2 步: 推送本机更新...",
+                "Step 2: Pushing local changes..."
+            )
+            .bold()
+        );
     }
 
     // Then, push local changes (sync_config = true by default)
@@ -68,13 +88,22 @@ pub fn sync_bidirectional(
     )?;
 
     if verbosity == VerbosityLevel::Quiet {
-        println!("Sync complete");
+        println!("{}", tr!("同步完成", "Sync complete"));
     } else {
         println!();
-        println!("{}", "=== Sync Complete ===".green().bold());
         println!(
-            "  {} Your local and remote histories are now in sync",
-            "✓".green()
+            "{}",
+            tr!("=== 同步完成 ===", "=== Sync Complete ===")
+                .green()
+                .bold()
+        );
+        println!(
+            "{}",
+            tr!(
+                "  {} 本机和远端的会话已一致",
+                "  {} Your local and remote histories are now in sync",
+                "✓".green()
+            )
         );
     }
 
@@ -145,7 +174,7 @@ mod tests {
         assert!(result.is_err());
         if let Err(e) = result {
             let error_msg = e.to_string();
-            assert!(error_msg.contains("Invalid URL format"));
+            assert!(error_msg.contains("地址格式不对"));
         }
 
     }

@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use crate::atomic_file::FileLock;
 use crate::config::ConfigManager;
+use crate::tr;
 use crate::VerbosityLevel;
 
 /// How long an interactive invocation waits for a busy repository.
@@ -102,7 +103,14 @@ impl RepoLock {
 
         if crate::interactive_conflict::is_interactive() {
             FileLock::acquire_with_timeout(&lock_path, INTERACTIVE_WAIT, || {
-                println!("  {} 另一个同步正在进行，等待中...", "⏳".yellow());
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} 另一个同步正在进行，等待中...",
+                        "  {} Another sync is in progress, waiting...",
+                        "⏳".yellow()
+                    )
+                );
             })
         } else {
             FileLock::try_acquire(&lock_path)
@@ -126,8 +134,12 @@ impl RepoLock {
                 log::info!("another sync is in progress, skipping {operation}");
                 if verbosity != VerbosityLevel::Quiet {
                     println!(
-                        "  {} 另一个同步正在进行，已跳过本次{operation}",
-                        "ℹ".yellow()
+                        "{}",
+                        tr!(
+                            "  {} 另一个同步正在进行，已跳过本次{operation}",
+                            "  {} Another sync is in progress, skipped this {operation}",
+                            "ℹ".yellow()
+                        )
                     );
                 }
                 Ok(None)

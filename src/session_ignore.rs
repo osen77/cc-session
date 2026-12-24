@@ -6,6 +6,7 @@
 
 use crate::session_model::SessionSummary;
 use crate::session_search::path_components;
+use crate::tr;
 use anyhow::{bail, Result};
 use std::path::Path;
 
@@ -85,17 +86,23 @@ pub(crate) fn same_rule(left: &str, right: &str, home: Option<&Path>) -> bool {
 pub(crate) fn normalize_rule(rule: &str) -> Result<String> {
     let rule = rule.trim();
     if rule.is_empty() {
-        bail!("忽略规则不能为空");
+        bail!(tr!("忽略规则不能为空", "An ignore rule cannot be empty"));
     }
     if is_path_rule(rule) {
         if !is_home_relative(rule) && path_components(rule).is_empty() {
-            bail!("不能忽略根目录：{rule}");
+            bail!(tr!(
+                "不能忽略根目录：{rule}",
+                "The root directory cannot be ignored: {rule}"
+            ));
         }
         let trimmed = rule.trim_end_matches(['/', '\\']);
         return Ok(trimmed.to_string());
     }
     if rule.contains(['/', '\\']) {
-        bail!("路径规则要写绝对路径（可用 ~ 开头）：{rule}");
+        bail!(tr!(
+            "路径规则要写绝对路径（可用 ~ 开头）：{rule}",
+            "A path rule must be an absolute path (it may start with ~): {rule}"
+        ));
     }
     Ok(rule.to_string())
 }

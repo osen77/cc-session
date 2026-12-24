@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::scm;
+use crate::tr;
 use crate::BINARY_NAME;
 
 use super::state::{MultiRepoState, RepoConfig};
@@ -65,22 +66,35 @@ pub fn init_sync_repo(repo_path: &Path, remote_url: Option<&str>) -> Result<()> 
 
     println!(
         "{}",
-        "Initializing Claude Code sync repository...".cyan().bold()
+        tr!(
+            "正在初始化同步仓库...",
+            "Initializing Claude Code sync repository..."
+        )
+        .cyan()
+        .bold()
     );
 
     // Create/open the repository
     let scm = if repo_path.exists() && scm::is_repo(repo_path) {
         println!(
-            "  {} existing repository at {}",
-            "Using".green(),
-            repo_path.display()
+            "{}",
+            tr!(
+                "  {}已有仓库 {}",
+                "  {} existing repository at {}",
+                tr!("使用", "Using").green(),
+                repo_path.display()
+            )
         );
         scm::open(repo_path)?
     } else {
         println!(
-            "  {} new repository at {}",
-            "Creating".green(),
-            repo_path.display()
+            "{}",
+            tr!(
+                "  {}仓库 {}",
+                "  {} new repository at {}",
+                tr!("新建", "Creating").green(),
+                repo_path.display()
+            )
         );
         scm::init(repo_path)?
     };
@@ -89,9 +103,24 @@ pub fn init_sync_repo(repo_path: &Path, remote_url: Option<&str>) -> Result<()> 
     let has_remote = if let Some(url) = remote_url {
         if !scm.has_remote("origin") {
             scm.add_remote("origin", url)?;
-            println!("  {} remote 'origin' -> {}", "Added".green(), url);
+            println!(
+                "{}",
+                tr!(
+                    "  {}远端 'origin' -> {}",
+                    "  {} remote 'origin' -> {}",
+                    tr!("已添加", "Added").green(),
+                    url
+                )
+            );
         } else {
-            println!("  {} Remote 'origin' already exists", "Note:".yellow());
+            println!(
+                "{}",
+                tr!(
+                    "  {} 远端 'origin' 已存在",
+                    "  {} Remote 'origin' already exists",
+                    tr!("提示:", "Note:").yellow()
+                )
+            );
         }
         true
     } else {
@@ -125,9 +154,18 @@ pub fn init_sync_repo(repo_path: &Path, remote_url: Option<&str>) -> Result<()> 
 
     println!(
         "{}",
-        "Sync repository initialized successfully!".green().bold()
+        tr!(
+            "同步仓库初始化完成",
+            "Sync repository initialized successfully!"
+        )
+        .green()
+        .bold()
     );
-    println!("\n{} {} push", "Next steps:".cyan().bold(), BINARY_NAME);
+    println!(
+        "\n{} {} push",
+        tr!("下一步:", "Next steps:").cyan().bold(),
+        BINARY_NAME
+    );
 
     Ok(())
 }

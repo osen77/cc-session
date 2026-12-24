@@ -8,6 +8,7 @@
 use crate::atomic_file::sync_parent_directory;
 use crate::path_security::{safe_join_within_root, validate_directory_candidate};
 use crate::session_cache::fingerprint_file;
+use crate::tr;
 use anyhow::{Context, Result};
 use std::fs::{self, File};
 use std::io::ErrorKind;
@@ -91,13 +92,14 @@ pub(crate) fn crosses_volumes(left: &Path, right: &Path) -> Result<bool> {
 pub(crate) fn ensure_space(directory: &Path, needed: u64) -> Result<()> {
     let available = available_space(directory)?;
     if needed.saturating_add(SPACE_MARGIN) > available {
-        anyhow::bail!(
+        anyhow::bail!(tr!(
             "空间不足：需要 {}，{} 所在磁盘剩余 {}（至少留出 {}），未移动任何文件",
+            "Not enough space: {} needed, the disk holding {} has {} left (at least {} must stay free); no files were moved",
             crate::session_cleanup::format_bytes(needed),
             directory.display(),
             crate::session_cleanup::format_bytes(available),
-            crate::session_cleanup::format_bytes(SPACE_MARGIN),
-        );
+            crate::session_cleanup::format_bytes(SPACE_MARGIN)
+        ));
     }
     Ok(())
 }

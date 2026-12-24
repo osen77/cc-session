@@ -20,6 +20,7 @@ use crate::path_security::{
 use crate::scm;
 use crate::session_maintenance::state::MaintenanceState;
 use crate::session_diagnostics::is_subagent_transcript;
+use crate::tr;
 use crate::BINARY_NAME;
 
 use super::discovery::{
@@ -136,15 +137,18 @@ pub(super) fn update_from_remote(
         return Ok(());
     };
     if repo.fetch("origin").is_err() {
-        return Err(pull_error.context("无法从远端获取更新，没有同步"));
+        return Err(pull_error.context(tr!(
+            "无法从远端获取更新，没有同步",
+            "Could not fetch updates from the remote; nothing was synced"
+        )));
     }
     if repo.unpushed_commits("origin", branch_name)?.is_none() {
         // A new remote has nothing to offer yet; the first push creates the branch.
         return Ok(());
     }
     if repo.has_changes()? {
-        return Err(pull_error.context(format!(
-            "同步仓库里有未提交的改动，无法更新；请先运行 `{} push`",
+        return Err(pull_error.context(tr!(
+            "同步仓库里有未提交的改动，无法更新；请先运行 `{} push`", "The sync repository has uncommitted changes and cannot be updated; run `{} push` first",
             crate::BINARY_NAME
         )));
     }
@@ -169,14 +173,13 @@ fn diverged_error(repo_path: &Path, conflicts: &[PathBuf]) -> anyhow::Error {
         })
         .collect();
     anyhow::anyhow!(
-        "本机和远端改动了同样的文件，无法自动合并，没有同步到远端。冲突文件 {} 个：\n{}\n\
+        tr!("本机和远端改动了同样的文件，无法自动合并，没有同步到远端。冲突文件 {} 个：\n{}\n\
          本机提交仍在 {}，合并前不要删除它。可先备份到远端的单独分支：\n  \
-         git -C \"{}\" push origin HEAD:refs/heads/ccs-rescue",
+         git -C \"{}\" push origin HEAD:refs/heads/ccs-rescue", "This device and the remote changed the same files and they cannot be merged automatically; nothing was synced to the remote. Conflicting files ({}):\n{}\nThe local commits are still in {}; do not delete it before merging. You can back them up to a separate remote branch first:\n  git -C \"{}\" push origin HEAD:refs/heads/ccs-rescue",
         conflicts.len(),
         files.join("\n"),
         repo_path.display(),
-        repo_path.display()
-    )
+        repo_path.display()))
 }
 
 /// Try to push with automatic rebase-and-retry on non-fast-forward rejection.
@@ -212,9 +215,13 @@ fn push_with_rebase_auto_heal(
                 state.save()?;
                 if verbosity != crate::VerbosityLevel::Quiet && attempt > 1 {
                     println!(
-                        "  {} Rebased and pushed on attempt {}",
-                        "✓".green(),
-                        attempt
+                        "{}",
+                        tr!(
+                            "  {} 已合并远端更新，第 {} 次推送成功",
+                            "  {} Rebased and pushed on attempt {}",
+                            "✓".green(),
+                            attempt
+                        )
                     );
                 }
                 return Ok(PushResult::Clean);
@@ -232,12 +239,13 @@ fn push_with_rebase_auto_heal(
                     }
                 }
             }
-            Err(scm::PushError::Other(e)) => return Err(e.context("Push failed")),
+            Err(scm::PushError::Other(e)) => return Err(e.context(tr!("推送失败", "Push failed"))),
         }
     }
-    Err(anyhow::anyhow!(
+    Err(anyhow::anyhow!(tr!(
+        "远端一直有新的提交，3 次推送都没有成功，请稍后重试",
         "Remote remained busy after 3 push attempts"
-    ))
+    )))
 }
 
 /// Push the commits of the sync repository, reporting progress. Any outcome that leaves
@@ -250,7 +258,14 @@ fn push_commits(
 ) -> Result<()> {
     let quiet = verbosity == crate::VerbosityLevel::Quiet;
     if !quiet {
-        println!("  {} to remote...", "Pushing".cyan());
+        println!(
+            "{}",
+            tr!(
+                "  正在{}到远端...",
+                "  {} to remote...",
+                tr!("推送", "Pushing").cyan()
+            )
+        );
     }
     let repo_path = state.sync_repo_path.clone();
     let result = match push_with_rebase_auto_heal(repo, &repo_path, state, branch_name, verbosity) {
@@ -259,7 +274,15 @@ fn push_commits(
         Err(error) => Err(error),
     };
     match &result {
-        Ok(()) if !quiet => println!("  {} Pushed to origin/{}", "✓".green(), branch_name),
+        Ok(()) if !quiet => println!(
+            "{}",
+            tr!(
+                "  {} 已推送到 origin/{}",
+                "  {} Pushed to origin/{}",
+                "✓".green(),
+                branch_name
+            )
+        ),
         Ok(()) => {}
         Err(error) => log::warn!("Failed to push: {error:#}"),
     }
@@ -731,7 +754,12 @@ pub fn push_history(
     let sync_config = sync_config && !scheduled;
 
     if verbosity != VerbosityLevel::Quiet {
-        println!("{}", "Pushing Claude Code history...".cyan().bold());
+        println!(
+            "{}",
+            tr!("正在推送会话...", "Pushing Claude Code history...")
+                .cyan()
+                .bold()
+        );
     }
 
     let mut state = SyncState::load()?;
@@ -741,7 +769,7 @@ pub fn push_history(
     // syncing, so skipping is correct and must not be reported as a failure.
     let Some(_repo_lock) = crate::sync::repo_lock::RepoLock::acquire_or_report(
         &state.sync_repo_path,
-        "推送",
+        &tr!("推送", "push"),
         verbosity,
     )?
     else {
@@ -842,10 +870,17 @@ pub fn push_history(
         // Set up LFS if enabled
         if filter.enable_lfs {
             if verbosity != VerbosityLevel::Quiet {
-                println!("  {} Git LFS...", "Configuring".cyan());
+                println!(
+                    "{}",
+                    tr!(
+                        "  正在{} Git LFS...",
+                        "  {} Git LFS...",
+                        tr!("设置", "Configuring").cyan()
+                    )
+                );
             }
             scm::lfs::setup(&state.sync_repo_path, &filter.lfs_patterns)
-                .context("Failed to set up Git LFS")?;
+                .with_context(|| tr!("设置 Git LFS 失败", "Failed to set up Git LFS"))?;
         }
 
         // The Claude root and every external mapping were checked before repository writes.
@@ -875,35 +910,54 @@ pub fn push_history(
                 if let Some(warning) = &structure_check.warning {
                     if verbosity != VerbosityLevel::Quiet {
                         println!();
-                        println!("{}", "⚠️  目录结构不一致警告".yellow().bold());
+                        println!(
+                            "{}",
+                            tr!(
+                                "⚠️  目录结构不一致警告",
+                                "⚠️  Inconsistent directory structure"
+                            )
+                            .yellow()
+                            .bold()
+                        );
                         println!("{}", "─".repeat(50).dimmed());
                         println!("{}", warning.yellow());
                         println!();
                     }
 
                     if interactive && interactive_conflict::is_interactive() {
-                        let proceed = Confirm::new("是否继续推送？")
+                        let proceed = Confirm::new(&tr!("是否继续推送？", "Continue pushing?"))
                             .with_default(false)
-                            .with_help_message("建议先清理目录结构再继续")
+                            .with_help_message(&tr!(
+                                "建议先清理目录结构再继续",
+                                "Cleaning up the directory structure first is recommended"
+                            ))
                             .prompt()
-                            .context("取消确认")?;
+                            .with_context(|| tr!("取消确认", "Failed to get confirmation"))?;
 
                         if !proceed {
-                            println!("\n{}", "推送已取消。".yellow());
+                            println!("\n{}", tr!("推送已取消。", "Push cancelled.").yellow());
                             println!(
-                                "提示：使用 '{}' 可以切换同步模式",
-                                format!(
-                                    "{} config --use-project-name-only <true|false>",
-                                    BINARY_NAME
+                                "{}",
+                                tr!(
+                                    "提示：使用 '{}' 可以切换同步模式",
+                                    "Hint: use '{}' to switch the sync mode",
+                                    format!(
+                                        "{} config --use-project-name-only <true|false>",
+                                        BINARY_NAME
+                                    )
+                                    .cyan()
                                 )
-                                .cyan()
                             );
                             return Ok(());
                         }
                     } else if verbosity != VerbosityLevel::Quiet {
                         println!(
                             "{}",
-                            "使用 --interactive 选项可以在不一致时选择是否继续".dimmed()
+                            tr!(
+                                "使用 --interactive 选项可以在不一致时选择是否继续",
+                                "Use --interactive to choose whether to continue when this happens"
+                            )
+                            .dimmed()
                         );
                     }
                 }
@@ -918,10 +972,25 @@ pub fn push_history(
 
         // Discover all sessions
         if verbosity != VerbosityLevel::Quiet {
-            println!("  {} conversation sessions...", "Discovering".cyan());
+            println!(
+                "{}",
+                tr!(
+                    "  正在{}会话...",
+                    "  {} conversation sessions...",
+                    tr!("查找", "Discovering").cyan()
+                )
+            );
         }
         if verbosity != VerbosityLevel::Quiet {
-            println!("  {} {} sessions", "Found".green(), sessions.len());
+            println!(
+                "{}",
+                tr!(
+                    "  {} {} 个会话",
+                    "  {} {} sessions",
+                    tr!("找到", "Found").green(),
+                    sessions.len()
+                )
+            );
         }
 
         // Check for project name collisions when using project-name-only mode
@@ -932,12 +1001,23 @@ pub fn push_history(
                 println!();
                 println!(
                     "{}",
-                    "Warning: Multiple projects map to the same name:"
-                        .yellow()
-                        .bold()
+                    tr!(
+                        "注意: 有多个项目同名:",
+                        "Warning: Multiple projects map to the same name:"
+                    )
+                    .yellow()
+                    .bold()
                 );
                 for (name, paths) in &collisions {
-                    println!("  {} -> {} locations:", name.cyan(), paths.len());
+                    println!(
+                        "{}",
+                        tr!(
+                            "  {} -> {} 个位置:",
+                            "  {} -> {} locations:",
+                            name.cyan(),
+                            paths.len()
+                        )
+                    );
                     for path in paths.iter().take(3) {
                         let display_path = path
                             .file_name()
@@ -946,14 +1026,20 @@ pub fn push_history(
                         println!("    - {}", display_path);
                     }
                     if paths.len() > 3 {
-                        println!("    ... and {} more", paths.len() - 3);
+                        println!(
+                            "{}",
+                            tr!("    ... 还有 {} 个", "    ... and {} more", paths.len() - 3)
+                        );
                     }
                 }
                 println!();
                 println!(
                     "{}",
-                    "Sessions from colliding projects will be merged into the same directory."
-                        .yellow()
+                    tr!(
+                        "同名项目的会话会放进同一个目录。",
+                        "Sessions from colliding projects will be merged into the same directory."
+                    )
+                    .yellow()
                 );
                 println!();
             }
@@ -966,7 +1052,14 @@ pub fn push_history(
 
         // Discover existing sessions in sync repo to determine operation type
         if verbosity != VerbosityLevel::Quiet {
-            println!("  {} sessions to sync repository...", "Copying".cyan());
+            println!(
+                "{}",
+                tr!(
+                    "  正在{}会话到同步仓库...",
+                    "  {} sessions to sync repository...",
+                    tr!("复制", "Copying").cyan()
+                )
+            );
         }
         drop(setup_stage);
         let existing_stage = super::push_diagnostics::Stage::start("existing_discovery");
@@ -1089,44 +1182,87 @@ pub fn push_history(
         // ============================================================================
         if verbosity != VerbosityLevel::Quiet {
             println!();
-            println!("{}", "Push Summary:".bold().cyan());
-            println!("  {} Added: {}", "•".green(), added_count);
-            println!("  {} Modified: {}", "•".yellow(), modified_count);
-            println!("  {} Unchanged: {}", "•".dimmed(), unchanged_count);
+            println!("{}", tr!("推送概览:", "Push Summary:").bold().cyan());
+            println!(
+                "{}",
+                tr!("  {} 新增: {}", "  {} Added: {}", "•".green(), added_count)
+            );
+            println!(
+                "{}",
+                tr!(
+                    "  {} 修改: {}",
+                    "  {} Modified: {}",
+                    "•".yellow(),
+                    modified_count
+                )
+            );
+            println!(
+                "{}",
+                tr!(
+                    "  {} 未变: {}",
+                    "  {} Unchanged: {}",
+                    "•".dimmed(),
+                    unchanged_count
+                )
+            );
             let total_with_cwd = sessions.len().saturating_sub(skipped_no_cwd);
-            println!("  {} Skipped (no cwd): {}", "•".dimmed(), skipped_no_cwd);
+            println!(
+                "{}",
+                tr!(
+                    "  {} 已跳过（没有 cwd）: {}",
+                    "  {} Skipped (no cwd): {}",
+                    "•".dimmed(),
+                    skipped_no_cwd
+                )
+            );
             let oversized = crate::session_diagnostics::oversized_sessions_under(&claude_dir);
             if oversized > 0 {
                 println!(
-                    "  {} Skipped (>{}): {}",
-                    "•".yellow(),
-                    crate::session_diagnostics::format_mb(filter.max_file_size_bytes),
-                    oversized
+                    "{}",
+                    tr!(
+                        "  {} 已跳过（超过 {}）: {}",
+                        "  {} Skipped (>{}): {}",
+                        "•".yellow(),
+                        crate::session_diagnostics::format_mb(filter.max_file_size_bytes),
+                        oversized
+                    )
                 );
             }
             println!(
-                "  {} Skipped (incomplete pull guard): {}",
-                "•".yellow(),
-                skipped_pull_guard
+                "{}",
+                tr!(
+                    "  {} 已跳过（上次拉取未完成）: {}",
+                    "  {} Skipped (incomplete pull guard): {}",
+                    "•".yellow(),
+                    skipped_pull_guard
+                )
             );
             if skipped_changing > 0 {
                 println!(
-                    "  {} Deferred (changed during push): {}",
-                    "•".yellow(),
-                    skipped_changing
+                    "{}",
+                    tr!(
+                        "  {} 暂缓（推送时有变化）: {}",
+                        "  {} Deferred (changed during push): {}",
+                        "•".yellow(),
+                        skipped_changing
+                    )
                 );
             }
             println!(
-                "  {} Sessions (with project context): {}",
-                "•".cyan(),
-                total_with_cwd
+                "{}",
+                tr!(
+                    "  {} 会话（能识别项目）: {}",
+                    "  {} Sessions (with project context): {}",
+                    "•".cyan(),
+                    total_with_cwd
+                )
             );
             println!();
         }
 
         // Show detailed file list in verbose mode
         if verbosity == VerbosityLevel::Verbose {
-            println!("{}", "Files to be pushed:".bold());
+            println!("{}", tr!("将推送的文件:", "Files to be pushed:").bold());
             for (idx, session) in sessions.iter().enumerate().take(20) {
                 let Some(relative_path) = compute_relative_path(session)? else {
                     continue;
@@ -1134,30 +1270,39 @@ pub fn push_history(
 
                 let status = match existing_map.get(&session.session_id) {
                     Some(existing) if existing.content_hash == session.content_hash => {
-                        "unchanged".dimmed()
+                        tr!("未变", "unchanged").dimmed()
                     }
-                    Some(_) => "modified".yellow(),
-                    None => "new".green(),
+                    Some(_) => tr!("修改", "modified").yellow(),
+                    None => tr!("新增", "new").green(),
                 };
 
                 println!("  {}. {} [{}]", idx + 1, relative_path.display(), status);
             }
             if sessions.len() > 20 {
-                println!("  ... and {} more", sessions.len() - 20);
+                println!(
+                    "{}",
+                    tr!("  ... 还有 {} 个", "  ... and {} more", sessions.len() - 20)
+                );
             }
             println!();
         }
 
         // Interactive confirmation
         if interactive && interactive_conflict::is_interactive() {
-            let confirm = Confirm::new("Do you want to proceed with pushing these changes?")
-                .with_default(true)
-                .with_help_message("This will commit and push to the sync repository")
-                .prompt()
-                .context("Failed to get confirmation")?;
+            let confirm = Confirm::new(&tr!(
+                "确认推送？",
+                "Do you want to proceed with pushing these changes?"
+            ))
+            .with_default(true)
+            .with_help_message(&tr!(
+                "会提交并推送到同步仓库",
+                "This will commit and push to the sync repository"
+            ))
+            .prompt()
+            .with_context(|| tr!("未能读取确认结果", "Failed to get confirmation"))?;
 
             if !confirm {
-                println!("\n{}", "Push cancelled.".yellow());
+                println!("\n{}", tr!("已取消推送。", "Push cancelled.").yellow());
                 return Ok(());
             }
         }
@@ -1168,7 +1313,14 @@ pub fn push_history(
         if sync_config && filter.config_sync.enabled && filter.config_sync.push_with_config {
             if verbosity != VerbosityLevel::Quiet {
                 println!();
-                println!("  {} device configuration...", "Syncing".cyan());
+                println!(
+                    "{}",
+                    tr!(
+                        "  正在{}设备配置...",
+                        "  {} device configuration...",
+                        tr!("同步", "Syncing").cyan()
+                    )
+                );
             }
 
             // Use config_sync handler to push configuration files (no commit)
@@ -1176,22 +1328,40 @@ pub fn push_history(
                 Ok(synced_files) => {
                     if !synced_files.is_empty() {
                         if verbosity != VerbosityLevel::Quiet {
-                            println!("  {} Device configuration synced:", "✓".green());
+                            println!(
+                                "{}",
+                                tr!(
+                                    "  {} 已同步设备配置:",
+                                    "  {} Device configuration synced:",
+                                    "✓".green()
+                                )
+                            );
                             for file in &synced_files {
                                 println!("    - {}", file.dimmed());
                             }
                         }
                     } else if verbosity == VerbosityLevel::Verbose {
-                        println!("  {} No configuration files to sync", "ℹ".dimmed());
+                        println!(
+                            "{}",
+                            tr!(
+                                "  {} 没有要同步的配置文件",
+                                "  {} No configuration files to sync",
+                                "ℹ".dimmed()
+                            )
+                        );
                     }
                 }
                 Err(e) => {
                     log::warn!("Failed to sync device configuration: {}", e);
                     if verbosity != VerbosityLevel::Quiet {
                         println!(
-                            "  {} Failed to sync device configuration: {}",
-                            "⚠".yellow(),
-                            e
+                            "{}",
+                            tr!(
+                                "  {} 同步设备配置失败: {}",
+                                "  {} Failed to sync device configuration: {}",
+                                "⚠".yellow(),
+                                e
+                            )
                         );
                     }
                 }
@@ -1258,9 +1428,11 @@ pub fn push_history(
                 Err(error) => {
                     if matches!(action, MissingAction::PruneUnlock(_)) {
                         return Err(error).context(
-                            "maintenance state is unavailable; refusing delete-unlock prune. "
-                                .to_string()
-                                + "Repair the state file or use explicit --prune",
+                            tr!(
+                                "无法读取维护状态，没有按删除放行窗口执行删除。请修复状态文件，或改用 --prune",
+                                "maintenance state is unavailable; refusing delete-unlock prune. \
+                                 Repair the state file or use explicit --prune"
+                            ),
                         );
                     }
                     log::warn!(
@@ -1309,17 +1481,23 @@ pub fn push_history(
                         match action {
                             MissingAction::PruneUnlock(mins) => {
                                 println!(
-                                "  {} 删除放行窗口生效中，已同步删除 {} 个 session（剩余 {} 分钟）",
-                                "🔓".yellow(),
-                                deleted_from_repo,
-                                mins
-                            );
+                                "{}", tr!(
+                                    "  {} 删除放行窗口生效中，已同步删除 {} 个 session（剩余 {} 分钟）",
+                                    "  {} Deletion window is open: deleted {} sessions from the sync repo ({} minutes left)",
+                                    "🔓".yellow(),
+                                    deleted_from_repo,
+                                    mins
+                                ));
                             }
                             _ => {
                                 println!(
-                                    "  {} Pruned {} missing sessions from sync repo",
-                                    "✓".green(),
-                                    deleted_from_repo
+                                    "{}",
+                                    tr!(
+                                        "  {} 已从同步仓库删除 {} 个本机没有的会话",
+                                        "  {} Pruned {} missing sessions from sync repo",
+                                        "✓".green(),
+                                        deleted_from_repo
+                                    )
                                 );
                             }
                         }
@@ -1332,15 +1510,21 @@ pub fn push_history(
                     // omitted from this warning because their absence is expected.
                     if !ordinary_missing.is_empty() && verbosity != VerbosityLevel::Quiet {
                         println!(
-                        "  {} Detected {} session(s) missing locally but present in sync repo — protected from deletion.",
-                        "⚠".yellow(),
-                        ordinary_missing.len()
-                    );
+                        "{}", tr!(
+                            "  {} 同步仓库中有 {} 个会话本机没有，已保留，不会删除。",
+                            "  {} Detected {} session(s) missing locally but present in sync repo — protected from deletion.",
+                            "⚠".yellow(),
+                            ordinary_missing.len()
+                        ));
                         println!(
-                            "    {} Use '{}' to recover them, or '{}' to force-delete.",
-                            "→".cyan(),
-                            format!("{} session restore", BINARY_NAME).cyan(),
-                            format!("{} push --prune", BINARY_NAME).cyan()
+                            "{}",
+                            tr!(
+                                "    {} 用 '{}' 恢复，或用 '{}' 强制删除。",
+                                "    {} Use '{}' to recover them, or '{}' to force-delete.",
+                                "→".cyan(),
+                                format!("{} session restore", BINARY_NAME).cyan(),
+                                format!("{} push --prune", BINARY_NAME).cyan()
+                            )
                         );
                     }
                     if !ordinary_missing.is_empty() {
@@ -1361,7 +1545,14 @@ pub fn push_history(
         if filter.auto_memory.enabled {
             if verbosity != VerbosityLevel::Quiet {
                 println!();
-                println!("  {} auto memory directories...", "Syncing".cyan());
+                println!(
+                    "{}",
+                    tr!(
+                        "  正在{}自动记忆目录...",
+                        "  {} auto memory directories...",
+                        tr!("同步", "Syncing").cyan()
+                    )
+                );
             }
 
             let mut versions = MemoryVersions::load(repo.as_ref(), &filter.sync_subdirectory)?;
@@ -1379,20 +1570,35 @@ pub fn push_history(
             if synced_count > 0 {
                 if verbosity != VerbosityLevel::Quiet {
                     println!(
-                        "  {} Synced {} memory directories",
-                        "✓".green(),
-                        synced_count
+                        "{}",
+                        tr!(
+                            "  {} 已同步 {} 个记忆目录",
+                            "  {} Synced {} memory directories",
+                            "✓".green(),
+                            synced_count
+                        )
                     );
                 }
             } else if verbosity == VerbosityLevel::Verbose {
-                println!("  {} No memory directories found", "ℹ".dimmed());
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} 没有记忆目录",
+                        "  {} No memory directories found",
+                        "ℹ".dimmed()
+                    )
+                );
             }
 
             if deleted_memory_count > 0 && verbosity != VerbosityLevel::Quiet {
                 println!(
-                    "  {} Removed {} deleted memory files from sync repo",
-                    "✓".green(),
-                    deleted_memory_count
+                    "{}",
+                    tr!(
+                        "  {} 已从同步仓库移除 {} 个删掉的记忆文件",
+                        "  {} Removed {} deleted memory files from sync repo",
+                        "✓".green(),
+                        deleted_memory_count
+                    )
                 );
             }
         }
@@ -1416,12 +1622,24 @@ pub fn push_history(
 
             if let Some(ref hash) = commit_before_push {
                 if verbosity != VerbosityLevel::Quiet {
-                    println!("  {} Recorded commit {} for undo", "✓".green(), &hash[..8]);
+                    println!(
+                        "{}",
+                        tr!(
+                            "  {} 已记录提交 {}，可用于撤销",
+                            "  {} Recorded commit {} for undo",
+                            "✓".green(),
+                            &hash[..8]
+                        )
+                    );
                 }
             } else if verbosity != VerbosityLevel::Quiet {
                 println!(
-                    "  {} First push - no previous commit to undo to",
-                    "ℹ".cyan()
+                    "{}",
+                    tr!(
+                        "  {} 首次推送，没有可撤销到的提交",
+                        "  {} First push - no previous commit to undo to",
+                        "ℹ".cyan()
+                    )
                 );
             }
 
@@ -1433,11 +1651,26 @@ pub fn push_history(
             let message = commit_message.unwrap_or(&default_message);
 
             if verbosity != VerbosityLevel::Quiet {
-                println!("  {} changes...", "Committing".cyan());
+                println!(
+                    "{}",
+                    tr!(
+                        "  正在{}改动...",
+                        "  {} changes...",
+                        tr!("提交", "Committing").cyan()
+                    )
+                );
             }
             repo.commit(message)?;
             if verbosity != VerbosityLevel::Quiet {
-                println!("  {} Committed: {}", "✓".green(), message);
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} 已提交: {}",
+                        "  {} Committed: {}",
+                        "✓".green(),
+                        message
+                    )
+                );
             }
 
             // Kept until the operation record (undo information) is saved.
@@ -1482,7 +1715,14 @@ pub fn push_history(
             }
         } else {
             if verbosity != VerbosityLevel::Quiet {
-                println!("  {} No changes to commit", "Note:".yellow());
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} 没有要提交的改动",
+                        "  {} No changes to commit",
+                        tr!("提示:", "Note:").yellow()
+                    )
+                );
             }
             // An earlier push may have failed after its commit was made.
             if push_remote
@@ -1500,11 +1740,17 @@ pub fn push_history(
         // DISPLAY SUMMARY TO USER
         // ============================================================================
         if verbosity != VerbosityLevel::Quiet {
-            println!("\n{}", "=== Push Summary ===".bold().cyan());
+            println!(
+                "\n{}",
+                tr!("=== 推送结果 ===", "=== Push Summary ===")
+                    .bold()
+                    .cyan()
+            );
 
             // Show operation statistics
             let stats_msg = if deleted_from_repo > 0 {
-                format!(
+                tr!(
+                    "  新增 {}    修改 {}    删除 {}    未变 {}",
                     "  {} Added    {} Modified    {} Deleted    {} Unchanged",
                     format!("{added_count}").green(),
                     format!("{modified_count}").cyan(),
@@ -1512,7 +1758,8 @@ pub fn push_history(
                     format!("{unchanged_count}").dimmed(),
                 )
             } else {
-                format!(
+                tr!(
+                    "  新增 {}    修改 {}    未变 {}",
                     "  {} Added    {} Modified    {} Unchanged",
                     format!("{added_count}").green(),
                     format!("{modified_count}").cyan(),
@@ -1541,20 +1788,24 @@ pub fn push_history(
 
             // Display conversations grouped by project
             if !by_project.is_empty() {
-                println!("{}", "Pushed Conversations:".bold());
+                println!("{}", tr!("已推送的会话:", "Pushed Conversations:").bold());
 
                 let mut projects: Vec<_> = by_project.keys().collect();
                 projects.sort();
 
                 for project in projects {
                     let conversations = &by_project[project];
-                    println!("\n  {} {}/", "Project:".bold(), project.cyan());
+                    println!(
+                        "\n  {} {}/",
+                        tr!("项目:", "Project:").bold(),
+                        project.cyan()
+                    );
 
                     for conv in conversations.iter().take(MAX_CONVERSATIONS_TO_DISPLAY) {
                         let operation_str = match conv.operation {
-                            SyncOperation::Added => "ADD".green(),
-                            SyncOperation::Modified => "MOD".cyan(),
-                            SyncOperation::Conflict => "CONFLICT".yellow(),
+                            SyncOperation::Added => tr!("新增", "ADD").green(),
+                            SyncOperation::Modified => tr!("修改", "MOD").cyan(),
+                            SyncOperation::Conflict => tr!("冲突", "CONFLICT").yellow(),
                             SyncOperation::Unchanged => "---".dimmed(),
                         };
 
@@ -1565,28 +1816,37 @@ pub fn push_history(
                                 // Extract just the date portion for compact display
                                 t.split('T').next()
                             })
-                            .unwrap_or("unknown");
+                            .map(str::to_string)
+                            .unwrap_or_else(|| tr!("未知", "unknown"));
 
                         println!(
-                            "    {} {} ({}msg, {})",
-                            operation_str,
-                            conv.project_path,
-                            conv.message_count,
-                            timestamp_str.dimmed()
+                            "{}",
+                            tr!(
+                                "    {} {}（{} 条消息，{}）",
+                                "    {} {} ({}msg, {})",
+                                operation_str,
+                                conv.project_path,
+                                conv.message_count,
+                                timestamp_str.dimmed()
+                            )
                         );
                     }
 
                     if conversations.len() > MAX_CONVERSATIONS_TO_DISPLAY {
                         println!(
-                            "    {} ... and {} more conversations",
-                            "...".dimmed(),
-                            conversations.len() - MAX_CONVERSATIONS_TO_DISPLAY
+                            "{}",
+                            tr!(
+                                "    {} 还有 {} 个会话",
+                                "    {} ... and {} more conversations",
+                                "...".dimmed(),
+                                conversations.len() - MAX_CONVERSATIONS_TO_DISPLAY
+                            )
                         );
                     }
                 }
             }
 
-            println!("\n{}", "Push complete!".green().bold());
+            println!("\n{}", tr!("推送完成", "Push complete!").green().bold());
         }
 
         // Scheduled runs do not mutate unrelated snapshot maintenance state.

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use super::{PushError, RebaseOutcome, Scm, SparseCheckout};
+use crate::tr;
 use crate::BINARY_NAME;
 
 fn classify_push_stderr(stderr: &str) -> Option<PushError> {
@@ -56,7 +57,9 @@ fn classify_rebase_failure_text(text: &str) -> Option<RebaseOutcome> {
 
 fn build_push_failure(remote: &str, stderr: &str) -> anyhow::Error {
     anyhow!(
-        "Failed to push to remote '{}': {}\n\n\
+        tr!(
+            "推送到远端 '{}' 失败: {}\n\n可能的原因:\n1. 认证失败，请检查登录凭据\n2. 没有这个仓库的推送权限\n3. 网络不通\n4. 远端分支有保护规则\n\nHTTPS: 运行 'git config --global credential.helper store' 后重试\nSSH: 用 'ssh -T git@github.com' 检查密钥是否可用",
+            "Failed to push to remote '{}': {}\n\n\
         Possible causes:\n\
         1. Authentication failed - ensure credentials are configured\n\
         2. No permission to push to this repository\n\
@@ -64,9 +67,9 @@ fn build_push_failure(remote: &str, stderr: &str) -> anyhow::Error {
         4. Remote branch protection rules\n\n\
         For HTTPS: Run 'git config --global credential.helper store' and try again\n\
         For SSH: Ensure SSH keys are set up with 'ssh -T git@github.com'",
-        remote,
-        stderr
-    )
+            remote,
+            stderr
+        ))
 }
 
 fn rebase_in_progress_from_failure(git_dir: &Path, output: &Output) -> bool {
@@ -84,10 +87,11 @@ impl GitScm {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
 
         if !is_git_repo_path(&path) {
-            return Err(anyhow!(
+            return Err(anyhow!(tr!(
+                "不是 git 仓库: '{}'（没有 .git 目录或 gitdir 文件）",
                 "Not a git repository: '{}' (no .git directory or gitdir file)",
                 path.display()
-            ));
+            )));
         }
 
         Ok(Self { workdir: path })
@@ -102,13 +106,14 @@ impl GitScm {
             .args(["init"])
             .current_dir(path)
             .output()
-            .context("Failed to run 'git init'")?;
+            .with_context(|| tr!("无法运行 'git init'", "Failed to run 'git init'"))?;
 
         if !output.status.success() {
-            return Err(anyhow!(
+            return Err(anyhow!(tr!(
+                "git init 失败: {}",
                 "git init failed: {}",
                 String::from_utf8_lossy(&output.stderr)
-            ));
+            )));
         }
 
         // Configure user name and email if not set
@@ -142,13 +147,14 @@ impl GitScm {
             .args(extra)
             .args([url, &path.to_string_lossy()])
             .output()
-            .context("Failed to run 'git clone'")?;
+            .with_context(|| tr!("无法运行 'git clone'", "Failed to run 'git clone'"))?;
 
         if !output.status.success() {
-            return Err(anyhow!(
+            return Err(anyhow!(tr!(
+                "git clone 失败: {}",
                 "git clone failed: {}",
                 String::from_utf8_lossy(&output.stderr)
-            ));
+            )));
         }
 
         Self::open(path)
@@ -160,14 +166,21 @@ impl GitScm {
             .args(args)
             .current_dir(&self.workdir)
             .output()
-            .with_context(|| format!("Failed to run 'git {}'", args.join(" ")))?;
+            .with_context(|| {
+                tr!(
+                    "无法运行 'git {}'",
+                    "Failed to run 'git {}'",
+                    args.join(" ")
+                )
+            })?;
 
         if !output.status.success() {
-            return Err(anyhow!(
+            return Err(anyhow!(tr!(
+                "git {} 失败: {}",
                 "git {} failed: {}",
                 args.join(" "),
                 String::from_utf8_lossy(&output.stderr)
-            ));
+            )));
         }
 
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -198,7 +211,13 @@ impl GitScm {
             .args(args)
             .current_dir(&self.workdir)
             .output()
-            .with_context(|| format!("Failed to run 'git {}'", args.join(" ")))
+            .with_context(|| {
+                tr!(
+                    "无法运行 'git {}'",
+                    "Failed to run 'git {}'",
+                    args.join(" ")
+                )
+            })
     }
 
     /// Blob IDs `path` has had, newest first.
@@ -280,10 +299,11 @@ impl Scm for GitScm {
     fn push(&self, remote: &str, branch: &str) -> Result<()> {
         self.push_classified(remote, branch)
             .map_err(|err| match err {
-                PushError::NonFastForward => anyhow!(
+                PushError::NonFastForward => anyhow!(tr!(
+                    "推送到远端 '{}' 失败: 远端有本机没有的提交",
                     "Failed to push to remote '{}': remote contains commits not present locally",
                     remote
-                ),
+                )),
                 PushError::Other(err) => err,
             })
     }
@@ -332,11 +352,12 @@ impl Scm for GitScm {
             return Ok(RebaseOutcome::InProgress);
         }
 
-        Err(anyhow!(
+        Err(anyhow!(tr!(
+            "git rebase {} 失败: {}",
             "git rebase {} failed: {}",
             upstream,
             output_text(&output)
-        ))
+        )))
     }
 
     fn rebase_continue(&self) -> Result<RebaseOutcome> {
@@ -350,10 +371,11 @@ impl Scm for GitScm {
             return Ok(RebaseOutcome::InProgress);
         }
 
-        Err(anyhow!(
+        Err(anyhow!(tr!(
+            "git rebase --continue 失败: {}",
             "git rebase --continue failed: {}",
             output_text(&output)
-        ))
+        )))
     }
 
     fn rebase_abort(&self) -> Result<()> {
@@ -378,11 +400,12 @@ impl Scm for GitScm {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(anyhow!(
+            return Err(anyhow!(tr!(
+                "从远端 '{}' 拉取失败: {}",
                 "Failed to pull from remote '{}': {}",
                 remote,
                 stderr
-            ));
+            )));
         }
 
         Ok(())

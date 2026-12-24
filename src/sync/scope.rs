@@ -21,12 +21,18 @@ use super::state::SyncState;
 use crate::filter::{FilterConfig, SyncScopeMode};
 use crate::path_security::validate_project_component;
 use crate::scm::{self, Scm, SparseCheckout};
+use crate::tr;
 
 /// Directories outside `projects/` that ccs itself reads and writes: device
 /// configuration and the deletion registry. Always part of the checkout.
 const BASE_DIRS: [&str; 2] = ["_configs", ".ccs"];
 
-const UNSUPPORTED: &str = "按需同步只支持 git 仓库；请运行 `ccs scope all`";
+fn unsupported() -> String {
+    tr!(
+        "按需同步只支持 git 仓库；请运行 `ccs scope all`",
+        "A partial scope requires a git repository; run `ccs scope all`"
+    )
+}
 
 fn projects_prefix(filter: &FilterConfig) -> Result<String> {
     let prefix = filter.sync_subdirectory.trim_matches('/');
@@ -36,8 +42,11 @@ fn projects_prefix(filter: &FilterConfig) -> Result<String> {
                 .components()
                 .all(|part| matches!(part, Component::Normal(_)))
             && !prefix.starts_with('-'),
-        "按需同步不支持这个 sync_subdirectory：{:?}",
-        filter.sync_subdirectory
+        tr!(
+            "按需同步不支持这个 sync_subdirectory：{:?}",
+            "A partial scope does not support this sync_subdirectory: {:?}",
+            filter.sync_subdirectory
+        )
     );
     Ok(prefix.to_string())
 }
@@ -87,7 +96,7 @@ pub(crate) fn ensure_projects(
     required: impl FnOnce() -> Result<BTreeSet<String>>,
 ) -> Result<()> {
     let Some(sparse) = repo.sparse() else {
-        ensure!(filter.sync_scope.mode == SyncScopeMode::All, UNSUPPORTED);
+        ensure!(filter.sync_scope.mode == SyncScopeMode::All, unsupported());
         return Ok(());
     };
     if !sparse.is_enabled()? {
@@ -95,8 +104,12 @@ pub(crate) fn ensure_projects(
     }
     let prefix = projects_prefix(filter)?;
     let required = required()?;
-    widen(sparse, &prefix, required)
-        .context("扩大同步范围失败，已停止，同步仓库没有写入任何内容")?;
+    widen(sparse, &prefix, required).with_context(|| {
+        tr!(
+            "扩大同步范围失败，已停止，同步仓库没有写入任何内容",
+            "Could not widen the sync scope; stopped without writing to the sync repository"
+        )
+    })?;
     ensure_projects_dir(repo_path, &prefix)
 }
 
@@ -116,18 +129,30 @@ fn widen(sparse: &dyn SparseCheckout, prefix: &str, wanted: BTreeSet<String>) ->
     );
     if dirs.is_empty() {
         let hidden = hidden_projects(sparse, prefix, &wanted)?;
-        ensure!(hidden.is_empty(), "没有完整检出：{hidden:?}");
+        ensure!(
+            hidden.is_empty(),
+            tr!(
+                "没有完整检出：{hidden:?}",
+                "Not fully checked out: {hidden:?}"
+            )
+        );
         return Ok(());
     }
 
     // git keeps such files as they are, so they would later be committed over
     // the version in history.
     if let Some(path) = modified_in(sparse, prefix, &added)? {
-        bail!("范围外的文件已被改动：{path}。请在同步仓库里用 `git checkout -- <文件>` 还原后重试");
+        bail!(tr!(
+            "范围外的文件已被改动：{path}。请在同步仓库里用 `git checkout -- <文件>` 还原后重试",
+            "A file outside the scope was modified: {path}. Restore it in the sync repository with `git checkout -- <file>` and try again"
+        ));
     }
-    sparse
-        .add(&dirs)
-        .context("取不到这些项目的历史，请检查网络后重试")?;
+    sparse.add(&dirs).with_context(|| {
+        tr!(
+            "取不到这些项目的历史，请检查网络后重试",
+            "Could not fetch the history of these projects. Check the network and try again"
+        )
+    })?;
 
     let hidden = hidden_projects(sparse, prefix, &wanted)?;
     let modified = modified_in(sparse, prefix, &added)?;
@@ -135,14 +160,23 @@ fn widen(sparse: &dyn SparseCheckout, prefix: &str, wanted: BTreeSet<String>) ->
         // Otherwise the next run would take the incomplete checkout for granted.
         sparse.restore(&before)?;
         let paths: Vec<String> = hidden.into_iter().chain(modified).collect();
-        bail!("没有完整检出：{}", paths.join("、"));
+        bail!(tr!(
+            "没有完整检出：{}",
+            "Not fully checked out: {}",
+            paths.join(&tr!("、", ", "))
+        ));
     }
     Ok(())
 }
 
 /// git drops empty directories, but callers validate the projects root.
 fn ensure_projects_dir(repo_path: &Path, prefix: &str) -> Result<()> {
-    std::fs::create_dir_all(repo_path.join(prefix)).context("无法创建同步仓库的项目目录")
+    std::fs::create_dir_all(repo_path.join(prefix)).with_context(|| {
+        tr!(
+            "无法创建同步仓库的项目目录",
+            "Could not create the projects directory in the sync repository"
+        )
+    })
 }
 
 /// Projects that exist on this device, named the way push names them.
@@ -226,7 +260,7 @@ pub(crate) fn repo_projects(
     repo: &dyn Scm,
     filter: &FilterConfig,
 ) -> Result<BTreeMap<String, usize>> {
-    let sparse = repo.sparse().context(UNSUPPORTED)?;
+    let sparse = repo.sparse().with_context(unsupported)?;
     let prefix = projects_prefix(filter)?;
     let mut projects = BTreeMap::new();
     for path in sparse.committed_files(&prefix)? {
@@ -250,7 +284,7 @@ pub(crate) fn apply_used(
     repo_path: &Path,
     filter: &FilterConfig,
 ) -> Result<BTreeSet<String>> {
-    let sparse = repo.sparse().context(UNSUPPORTED)?;
+    let sparse = repo.sparse().with_context(unsupported)?;
     let prefix = projects_prefix(filter)?;
     ensure_clean(repo)?;
     let wanted = projects_in_scope(filter)?;
@@ -258,9 +292,20 @@ pub(crate) fn apply_used(
     dirs.extend(wanted.iter().map(|name| format!("{prefix}/{name}")));
     sparse
         .set(&dirs.into_iter().collect::<Vec<_>>())
-        .context("切换同步范围失败，请检查网络后重试")?;
+        .with_context(|| {
+            tr!(
+                "切换同步范围失败，请检查网络后重试",
+                "Could not switch the sync scope. Check the network and try again"
+            )
+        })?;
     let hidden = hidden_projects(sparse, &prefix, &wanted)?;
-    ensure!(hidden.is_empty(), "没有完整检出：{hidden:?}");
+    ensure!(
+        hidden.is_empty(),
+        tr!(
+            "没有完整检出：{hidden:?}",
+            "Not fully checked out: {hidden:?}"
+        )
+    );
     ensure_projects_dir(repo_path, &prefix)?;
     Ok(wanted)
 }
@@ -274,16 +319,21 @@ pub(crate) fn apply_all(repo: &dyn Scm) -> Result<()> {
         return Ok(());
     }
     ensure_clean(repo)?;
-    sparse
-        .disable()
-        .context("取不到其余项目的历史，请检查网络后重试")
+    sparse.disable().with_context(|| {
+        tr!(
+            "取不到其余项目的历史，请检查网络后重试",
+            "Could not fetch the history of the other projects. Check the network and try again"
+        )
+    })
 }
 
 fn ensure_clean(repo: &dyn Scm) -> Result<()> {
     ensure!(
         !repo.has_changes()?,
-        "同步仓库里有未提交的改动，没有切换同步范围；请先运行 `ccs push`"
-    );
+        tr!(
+            "同步仓库里有未提交的改动，没有切换同步范围；请先运行 `ccs push`",
+            "The sync repository has uncommitted changes, so the scope was not switched; run `ccs push` first"
+        ));
     Ok(())
 }
 
@@ -331,7 +381,10 @@ pub(crate) fn prepare_restore(
     }
     let _lock = match RepoLock::acquire(&state.sync_repo_path)? {
         RepoLockOutcome::Acquired(lock) => lock,
-        RepoLockOutcome::Busy => bail!("另一个同步正在进行，请稍后重试"),
+        RepoLockOutcome::Busy => bail!(tr!(
+            "另一个同步正在进行，请稍后重试",
+            "Another sync is in progress. Try again later"
+        )),
     };
     ensure_projects(repo.as_ref(), &state.sync_repo_path, filter, || {
         let mut names = projects_in_scope(filter)?;

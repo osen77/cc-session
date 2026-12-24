@@ -602,7 +602,7 @@ fn test_malformed_maintenance_state_blocks_unlock_but_manual_prune_remains_expli
         claude_code_sync::VerbosityLevel::Quiet,
     )
     .expect_err("unlock must fail closed when maintenance state is malformed");
-    assert!(error.to_string().contains("maintenance state"));
+    assert!(error.to_string().contains("维护状态"));
     assert!(remote_file.is_file());
     assert!(!repo_dir.path().join(".ccs/deletions.json").exists());
 
@@ -727,7 +727,7 @@ fn test_undo_pull_restores_files() {
 
     // Undo the pull
     let result = undo_pull(Some(history_path.clone()), Some(test_dir.path())).unwrap();
-    assert!(result.contains("Successfully undone"));
+    assert!(result.contains("已撤销上一次拉取"));
 
     // Verify file was restored to pre-pull state
     let content_after_undo = fs::read_to_string(&conv_file).unwrap();
@@ -815,7 +815,7 @@ fn test_undo_push_resets_repo() {
 
     // Undo the push
     let result = undo_push(test_dir.path(), Some(history_path.clone())).unwrap();
-    assert!(result.contains("Successfully undone"));
+    assert!(result.contains("已撤销上一次推送"));
     assert!(result.contains(&initial_commit_hash[..8]));
 
     // Verify repo was reset to previous commit using scm module

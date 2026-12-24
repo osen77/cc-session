@@ -4,6 +4,7 @@
 //! the git CLI, LFS operations (clean/smudge) happen automatically
 //! once configured. This module handles the setup.
 
+use crate::tr;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::Path;
@@ -26,13 +27,19 @@ pub fn init(repo_path: &Path) -> Result<()> {
         .args(["lfs", "install", "--local"])
         .current_dir(repo_path)
         .output()
-        .context("Failed to run 'git lfs install'")?;
+        .with_context(|| {
+            tr!(
+                "无法运行 'git lfs install'",
+                "Failed to run 'git lfs install'"
+            )
+        })?;
 
     if !output.status.success() {
-        bail!(
+        bail!(tr!(
+            "git lfs install 失败: {}",
             "git lfs install failed: {}",
             String::from_utf8_lossy(&output.stderr)
-        );
+        ));
     }
 
     Ok(())
@@ -79,12 +86,14 @@ pub fn configure_gitattributes(repo_path: &Path, patterns: &[String]) -> Result<
 pub fn setup(repo_path: &Path, patterns: &[String]) -> Result<()> {
     if !is_installed() {
         bail!(
-            "git-lfs is not installed.\n\
+            tr!(
+                "未安装 git-lfs。\n安装方法:\n  - macOS: brew install git-lfs\n  - Ubuntu/Debian: apt install git-lfs\n  - Windows: https://git-lfs.github.com",
+                "git-lfs is not installed.\n\
             Install it with:\n  \
             - macOS: brew install git-lfs\n  \
             - Ubuntu/Debian: apt install git-lfs\n  \
             - Windows: https://git-lfs.github.com"
-        );
+            ));
     }
 
     init(repo_path)?;
@@ -173,7 +182,7 @@ mod tests {
             // If LFS is not installed, setup should fail with helpful message
             assert!(result.is_err());
             let err = result.unwrap_err().to_string();
-            assert!(err.contains("git-lfs is not installed"));
+            assert!(err.contains("未安装 git-lfs"));
         }
     }
 }

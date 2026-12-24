@@ -16,6 +16,7 @@ use crate::atomic_file::{persist_json_atomic, persist_json_pretty_atomic, FileLo
 use crate::config::ConfigManager;
 use crate::sync::repo_lock::{RepoLock, RepoLockOutcome};
 use crate::sync::SyncState;
+use crate::tr;
 use crate::{VerbosityLevel, BINARY_NAME};
 
 /// Executable basenames owned by this project (old name + new name).
@@ -40,7 +41,7 @@ pub fn handle_hooks_runtime(enabled: Option<bool>) -> Result<()> {
     let dir = ConfigManager::ensure_config_dir()?;
     let marker = dir.join("hooks-disabled");
     match enabled {
-        Some(false) => persist_json_atomic(&marker, &json!({"disabled": true}))?,
+        Some(false) => persist_json_atomic(&marker, &json!({tr!("已暂停", "disabled"): true}))?,
         Some(true) => match std::fs::remove_file(&marker) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -49,12 +50,16 @@ pub fn handle_hooks_runtime(enabled: Option<bool>) -> Result<()> {
         None => {}
     }
     println!(
-        "hooks {}",
-        if runtime_hooks_enabled() {
-            "enabled"
-        } else {
-            "disabled"
-        }
+        "{}",
+        tr!(
+            "hooks {}",
+            "hooks {}",
+            if runtime_hooks_enabled() {
+                tr!("已启用", "enabled")
+            } else {
+                tr!("已暂停", "disabled")
+            }
+        )
     );
     Ok(())
 }
@@ -315,12 +320,20 @@ enum HookDrift {
 impl HookDrift {
     fn description(&self) -> String {
         match self {
-            Self::Missing { event } => format!("{event}: 缺少 ccs hook"),
+            Self::Missing { event } => {
+                tr!("{event}: 缺少 ccs hook", "{event}: ccs hook is missing")
+            }
             Self::LegacyWrapper { event } => {
-                format!("{event}: 仍在使用 throttled-stop wrapper")
+                tr!(
+                    "{event}: 仍在使用旧的 throttled-stop 脚本",
+                    "{event}: still using the throttled-stop wrapper"
+                )
             }
             Self::FieldMismatch { event, field } => {
-                format!("{event}: {field} 与当前版本不一致")
+                tr!(
+                    "{event}: {field} 与当前版本不一致",
+                    "{event}: {field} does not match this version"
+                )
             }
         }
     }
@@ -446,13 +459,21 @@ fn refresh_our_hook(existing: &mut [Value], subcommand: &str, wanted: &Value) ->
 pub fn handle_hooks_install() -> Result<()> {
     let settings_path = claude_settings_path()?;
 
-    println!("{}", "Installing Claude Code hooks...".cyan().bold());
+    println!(
+        "{}",
+        tr!(
+            "正在安装 Claude Code hooks...",
+            "Installing Claude Code hooks..."
+        )
+        .cyan()
+        .bold()
+    );
 
     let mut settings: Value = if settings_path.exists() {
         let content = std::fs::read_to_string(&settings_path)
-            .with_context(|| format!("Failed to read {}", settings_path.display()))?;
+            .with_context(|| tr!("读取 {} 失败", "Failed to read {}", settings_path.display()))?;
         serde_json::from_str(&content)
-            .with_context(|| format!("Failed to parse {}", settings_path.display()))?
+            .with_context(|| tr!("{} 格式有误", "Failed to parse {}", settings_path.display()))?
     } else {
         json!({})
     };
@@ -483,9 +504,12 @@ pub fn handle_hooks_install() -> Result<()> {
         let subcommand = subcommand_of(wanted_command).context("Expected hook subcommand")?;
 
         if let Some(existing) = hooks_obj.get_mut(event_name) {
-            let existing_array = existing
-                .as_array_mut()
-                .with_context(|| format!("{event_name} hooks must be an array"))?;
+            let existing_array = existing.as_array_mut().with_context(|| {
+                tr!(
+                    "{event_name} 的 hooks 必须是数组",
+                    "{event_name} hooks must be an array"
+                )
+            })?;
             let refresh = refresh_our_hook(existing_array, subcommand, wanted);
             existing_array.retain(|group| {
                 group
@@ -494,16 +518,48 @@ pub fn handle_hooks_install() -> Result<()> {
                     .is_none_or(|hooks| !hooks.is_empty())
             });
             if refresh.replaced_legacy {
-                println!("  {} {} legacy wrapper replaced", "↻".cyan(), event_name);
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} {} 旧脚本已替换",
+                        "  {} {} legacy wrapper replaced",
+                        "↻".cyan(),
+                        event_name
+                    )
+                );
             } else if refresh.refreshed {
-                println!("  {} {} hook refreshed", "↻".cyan(), event_name);
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} {} hook 已更新",
+                        "  {} {} hook refreshed",
+                        "↻".cyan(),
+                        event_name
+                    )
+                );
             } else {
                 existing_array.extend(new_hooks_array.iter().cloned());
-                println!("  {} {} hook added", "✓".green(), event_name);
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} {} hook 已添加",
+                        "  {} {} hook added",
+                        "✓".green(),
+                        event_name
+                    )
+                );
             }
         } else {
             hooks_obj.insert(event_name.clone(), new_hooks.clone());
-            println!("  {} {} hook installed", "✓".green(), event_name);
+            println!(
+                "{}",
+                tr!(
+                    "  {} {} hook 已安装",
+                    "  {} {} hook installed",
+                    "✓".green(),
+                    event_name
+                )
+            );
         }
     }
 
@@ -515,9 +571,13 @@ pub fn handle_hooks_install() -> Result<()> {
     persist_json_pretty_atomic(&settings_path, &settings)?;
 
     println!(
-        "\n{} Hooks installed to {}",
-        "✓".green(),
-        settings_path.display()
+        "{}",
+        tr!(
+            "\n{} hooks 已写入 {}",
+            "\n{} Hooks installed to {}",
+            "✓".green(),
+            settings_path.display()
+        )
     );
 
     Ok(())
@@ -530,12 +590,24 @@ pub fn handle_hooks_uninstall() -> Result<()> {
     if !settings_path.exists() {
         println!(
             "{}",
-            "No settings file found, nothing to uninstall.".yellow()
+            tr!(
+                "没有 Claude Code 设置文件，无需移除。",
+                "No settings file found, nothing to uninstall."
+            )
+            .yellow()
         );
         return Ok(());
     }
 
-    println!("{}", "Removing Claude Code hooks...".cyan().bold());
+    println!(
+        "{}",
+        tr!(
+            "正在移除 Claude Code hooks...",
+            "Removing Claude Code hooks..."
+        )
+        .cyan()
+        .bold()
+    );
 
     let content = std::fs::read_to_string(&settings_path)?;
     let mut settings: Value = serde_json::from_str(&content)?;
@@ -570,18 +642,38 @@ pub fn handle_hooks_uninstall() -> Result<()> {
             }
         }
     } else {
-        println!("{}", "No hooks configured, nothing to uninstall.".yellow());
+        println!(
+            "{}",
+            tr!(
+                "没有设置 hooks，无需移除。",
+                "No hooks configured, nothing to uninstall."
+            )
+            .yellow()
+        );
         return Ok(());
     }
 
     if removed_count == 0 {
         println!(
             "{}",
-            format!("No {} hooks found to remove.", BINARY_NAME).yellow()
+            tr!(
+                "没有找到 {} 的 hooks。",
+                "No {} hooks found to remove.",
+                BINARY_NAME
+            )
+            .yellow()
         );
     } else {
         persist_json_pretty_atomic(&settings_path, &settings)?;
-        println!("\n{} {} hook(s) removed", "✓".green(), removed_count);
+        println!(
+            "{}",
+            tr!(
+                "\n{} 已移除 {} 个 hook",
+                "\n{} {} hook(s) removed",
+                "✓".green(),
+                removed_count
+            )
+        );
     }
 
     Ok(())
@@ -594,7 +686,7 @@ fn read_hook_settings() -> Result<Value> {
     }
     let content = std::fs::read_to_string(&settings_path)?;
     serde_json::from_str(&content)
-        .with_context(|| format!("Failed to parse {}", settings_path.display()))
+        .with_context(|| tr!("{} 格式有误", "Failed to parse {}", settings_path.display()))
 }
 
 /// Show current hooks configuration status.
@@ -607,44 +699,82 @@ pub fn handle_hooks_show() -> Result<()> {
     let expected = get_hooks_config();
     let drift = detect_hook_drift(&settings, &expected);
 
-    println!("{}", "Claude Code Hooks Status".cyan().bold());
-    println!("Settings file: {}", settings_path.display());
+    println!(
+        "{}",
+        tr!("Claude Code hooks 状态", "Claude Code Hooks Status")
+            .cyan()
+            .bold()
+    );
+    println!(
+        "{}",
+        tr!("设置文件: {}", "Settings file: {}", settings_path.display())
+    );
     println!();
 
     if drift.is_empty() {
-        println!("{}", format!("{} hooks: INSTALLED", BINARY_NAME).green());
-        println!();
-        println!("Installed hooks:");
         println!(
-            "  {} {} (Pull on startup)",
-            "•".green(),
-            "SessionStart".cyan()
+            "{}",
+            tr!("{} hooks: 已安装", "{} hooks: INSTALLED", BINARY_NAME).green()
         );
-        println!("  {} {} (Background push)", "•".green(), "Stop".cyan());
+        println!();
+        println!("{}", tr!("已安装的 hooks:", "Installed hooks:"));
+        println!(
+            "{}",
+            tr!(
+                "  {} {}（启动时拉取）",
+                "  {} {} (Pull on startup)",
+                "•".green(),
+                "SessionStart".cyan()
+            )
+        );
+        println!(
+            "{}",
+            tr!(
+                "  {} {}（后台推送）",
+                "  {} {} (Background push)",
+                "•".green(),
+                "Stop".cyan()
+            )
+        );
         if expected.get("UserPromptSubmit").is_some() {
             println!(
-                "  {} {} (New project detection)",
-                "•".green(),
-                "UserPromptSubmit".cyan()
+                "{}",
+                tr!(
+                    "  {} {}（检测新项目）",
+                    "  {} {} (New project detection)",
+                    "•".green(),
+                    "UserPromptSubmit".cyan()
+                )
             );
         } else {
             println!(
-                "  {} {} (New project detection): disabled via config",
-                "•".yellow(),
-                "UserPromptSubmit".cyan()
+                "{}",
+                tr!(
+                    "  {} {}（检测新项目）: 已在设置中停用",
+                    "  {} {} (New project detection): disabled via config",
+                    "•".yellow(),
+                    "UserPromptSubmit".cyan()
+                )
             );
         }
     } else {
-        println!("{}", format!("{} hooks: NEED UPDATE", BINARY_NAME).yellow());
+        println!(
+            "{}",
+            tr!("{} hooks: 需要更新", "{} hooks: NEED UPDATE", BINARY_NAME).yellow()
+        );
         println!();
-        println!("Drift:");
+        println!("{}", tr!("不一致的地方:", "Drift:"));
         for item in &drift {
             println!("  {} {}", "•".yellow(), item.description());
         }
         println!();
         println!(
-            "Run '{}' to update hooks.",
-            format!("{} hooks install", BINARY_NAME).cyan()
+            "{}",
+            tr!(
+                "运行 '{}' 更新 hooks。",
+                "Run '{}' to update hooks.",
+                format!("{} hooks install", BINARY_NAME).cyan()
+            )
         );
     }
 
@@ -655,7 +785,7 @@ pub fn handle_hooks_show() -> Result<()> {
 pub fn handle_hooks_check(quiet: bool) -> Result<()> {
     if !runtime_hooks_enabled() {
         if !quiet {
-            println!("hooks disabled");
+            println!("{}", tr!("hooks 已暂停", "hooks disabled"));
         }
         return Ok(());
     }
@@ -666,19 +796,39 @@ pub fn handle_hooks_check(quiet: bool) -> Result<()> {
 
     if quiet {
         eprintln!(
-            "hook 配置与 v{} 不一致，运行 `{} hooks install` 更新",
-            env!("CARGO_PKG_VERSION"),
-            BINARY_NAME
+            "{}",
+            tr!(
+                "hook 配置与 v{} 不一致，运行 `{} hooks install` 更新",
+                "hook configuration does not match v{}; run `{} hooks install` to update",
+                env!("CARGO_PKG_VERSION"),
+                BINARY_NAME
+            )
         );
     } else {
-        eprintln!("检测到 hook 配置漂移：");
+        eprintln!(
+            "{}",
+            tr!(
+                "hook 配置与当前版本不一致：",
+                "Hook configuration does not match this version:"
+            )
+        );
         for item in &drift {
             eprintln!("  - {}", item.description());
         }
-        eprintln!("运行 `{} hooks install` 更新", BINARY_NAME);
+        eprintln!(
+            "{}",
+            tr!(
+                "运行 `{} hooks install` 更新",
+                "Run `{} hooks install` to update",
+                BINARY_NAME
+            )
+        );
     }
 
-    Err(anyhow::anyhow!("hook configuration drift detected"))
+    Err(anyhow::anyhow!(tr!(
+        "hook 配置需要更新",
+        "hook configuration drift detected"
+    )))
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -755,7 +905,9 @@ fn process_new_project_check(
             .flatten()
             .is_some(),
         Err(error) => {
-            log::warn!("Skipping new-project check because filter config is unavailable: {error:#}");
+            log::warn!(
+                "Skipping new-project check because filter config is unavailable: {error:#}"
+            );
             return None;
         }
     };
@@ -1055,10 +1207,11 @@ fn report_pending_alert() -> Result<()> {
     state.alerted_failures = failures;
     state.save()?;
     let debug_log = ConfigManager::config_dir()?.join("hook-debug.log");
-    Err(anyhow::anyhow!(
-        "Stop 后台推送已连续失败 {failures} 次。查看详情：tail -n 20 '{}'",
+    Err(anyhow::anyhow!(tr!(
+        "后台推送已连续失败 {failures} 次。查看详情：tail -n 20 '{}'",
+        "Background push has failed {failures} times in a row. Details: tail -n 20 '{}'",
         debug_log.display()
-    ))
+    )))
 }
 
 /// Handle the hook-stop command.
@@ -1720,12 +1873,14 @@ mod tests {
             }),
             ..crate::filter::FilterConfig::default()
         };
-        config.project_roots.push(crate::project_roots::ProjectRootMapping {
-            project_dir: "legacy".into(),
-            target: PathBuf::from("/Volumes/Data/Claude/projects/legacy"),
-            trusted_root: PathBuf::from("/Volumes/Data/Claude/projects"),
-            volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C6".into(),
-        });
+        config
+            .project_roots
+            .push(crate::project_roots::ProjectRootMapping {
+                project_dir: "legacy".into(),
+                target: PathBuf::from("/Volumes/Data/Claude/projects/legacy"),
+                trusted_root: PathBuf::from("/Volumes/Data/Claude/projects"),
+                volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C6".into(),
+            });
         std::fs::write(
             ConfigManager::filter_config_path().unwrap(),
             toml::to_string(&config).unwrap(),

@@ -9,6 +9,7 @@ use crate::filter::{FilterConfig, SyncScopeMode, SyncScopeSettings};
 use crate::scm::{self, Scm};
 use crate::sync::repo_lock::{RepoLock, RepoLockOutcome};
 use crate::sync::{scope, SyncState};
+use crate::tr;
 use crate::BINARY_NAME;
 
 /// Choice between a full and an on-demand checkout.
@@ -17,9 +18,12 @@ struct ModeChoice(SyncScopeMode);
 
 impl std::fmt::Display for ModeChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self.0 {
-            SyncScopeMode::All => "全部项目",
-            SyncScopeMode::Used => "只同步用到的 - 本机已有的项目，加上你勾选的",
+        f.write_str(&match self.0 {
+            SyncScopeMode::All => tr!("全部项目", "All projects"),
+            SyncScopeMode::Used => tr!(
+                "只同步用到的 - 本机已有的项目，加上你勾选的",
+                "Only projects in use - those on this device, plus the ones you tick"
+            ),
         })
     }
 }
@@ -31,7 +35,7 @@ pub(crate) fn prompt_mode(current: SyncScopeMode) -> Result<Option<SyncScopeMode
         ModeChoice(SyncScopeMode::Used),
     ];
     let cursor = usize::from(current == SyncScopeMode::Used);
-    let answer = Select::new("同步范围:", choices)
+    let answer = Select::new(&tr!("同步范围:", "Sync scope:"), choices)
         .with_starting_cursor(cursor)
         .prompt();
     Ok(unless_cancelled(answer)?.map(|choice| choice.0))
@@ -53,9 +57,16 @@ struct ProjectChoice {
 
 impl std::fmt::Display for ProjectChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}  {} 个会话", self.name, self.sessions)?;
+        write!(
+            f,
+            "{}",
+            tr!("{}  {} 个会话", "{}  {} sessions", self.name, self.sessions)
+        )?;
         if self.local {
-            f.write_str("  本机已有，始终包含")?;
+            f.write_str(&tr!(
+                "  本机已有，始终包含",
+                "  on this device, always included"
+            ))?;
         }
         Ok(())
     }
@@ -84,11 +95,17 @@ pub(crate) fn prompt_pinned(
         .filter(|(_, choice)| choice.local || pinned.contains(&choice.name))
         .map(|(index, _)| index)
         .collect();
-    let answer = MultiSelect::new("还要同步哪些项目:", choices)
-        .with_default(&ticked)
-        .with_page_size(15)
-        .with_help_message("空格勾选，回车确认，输入文字筛选")
-        .prompt();
+    let answer = MultiSelect::new(
+        &tr!("还要同步哪些项目:", "Other projects to sync:"),
+        choices,
+    )
+    .with_default(&ticked)
+    .with_page_size(15)
+    .with_help_message(&tr!(
+        "空格勾选，回车确认，输入文字筛选",
+        "Space to tick, Enter to confirm, type to filter"
+    ))
+    .prompt();
     Ok(unless_cancelled(answer)?.map(|chosen| {
         chosen
             .into_iter()
@@ -122,7 +139,14 @@ pub fn handle_scope(show_only: bool) -> Result<()> {
 }
 
 fn cancelled() -> Result<()> {
-    println!("{}", "已取消，同步范围没有变化。".yellow());
+    println!(
+        "{}",
+        tr!(
+            "已取消，同步范围没有变化。",
+            "Cancelled. The sync scope is unchanged."
+        )
+        .yellow()
+    );
     Ok(())
 }
 
@@ -132,14 +156,24 @@ pub fn use_all() -> Result<()> {
     let _lock = lock(&state)?;
     let repo = scm::open(&state.sync_repo_path)?;
     if scope::is_partial_checkout(repo.as_ref())? {
-        println!("正在取回其余项目…");
+        println!(
+            "{}",
+            tr!("正在取回其余项目…", "Fetching the other projects…")
+        );
     }
     scope::apply_all(repo.as_ref())?;
     FilterConfig::update_locked(|config| {
         config.sync_scope.mode = SyncScopeMode::All;
         Ok(())
     })?;
-    println!("{} 同步范围：全部项目", "✓".green());
+    println!(
+        "{}",
+        tr!(
+            "{} 同步范围：全部项目",
+            "{} Sync scope: all projects",
+            "✓".green()
+        )
+    );
     Ok(())
 }
 
@@ -154,7 +188,15 @@ pub fn use_used(add: &[String], remove: &[String]) -> Result<()> {
         projects.contains_key(name) || local.contains(name)
     })?;
     for name in remove.iter().filter(|name| local.contains(name.trim())) {
-        println!("{} 本机已有 {}，仍会同步", "!".yellow(), name.trim());
+        println!(
+            "{}",
+            tr!(
+                "{} 本机已有 {}，仍会同步",
+                "{} {} is on this device and will still be synced",
+                "!".yellow(),
+                name.trim()
+            )
+        );
     }
     apply_used(pinned)
 }
@@ -175,9 +217,11 @@ fn edit_pinned(
     let unknown: Vec<&str> = add.iter().copied().filter(|name| !known(name)).collect();
     ensure!(
         unknown.is_empty(),
-        "仓库里没有这些项目：{}。刚在别的设备上新建的，先运行 `{BINARY_NAME} pull`",
-        unknown.join("、")
-    );
+        tr!(
+            "仓库里没有这些项目：{}。刚在别的设备上新建的，先运行 `{BINARY_NAME} pull`",
+            "Not in the repository: {}. If just created on another device, run `{BINARY_NAME} pull` first",
+            unknown.join(&tr!("、", ", "))
+        ));
     let missing: Vec<&str> = remove
         .iter()
         .copied()
@@ -185,8 +229,11 @@ fn edit_pinned(
         .collect();
     ensure!(
         missing.is_empty(),
-        "没有加入过这些项目：{}",
-        missing.join("、")
+        tr!(
+            "没有加入过这些项目：{}",
+            "These projects were never added: {}",
+            missing.join(&tr!("、", ", "))
+        )
     );
     let mut result: BTreeSet<&str> = pinned.iter().map(String::as_str).collect();
     result.extend(add);
@@ -197,7 +244,10 @@ fn edit_pinned(
 fn lock(state: &SyncState) -> Result<RepoLock> {
     match RepoLock::acquire(&state.sync_repo_path)? {
         RepoLockOutcome::Acquired(lock) => Ok(lock),
-        RepoLockOutcome::Busy => bail!("另一个同步正在进行，请稍后重试"),
+        RepoLockOutcome::Busy => bail!(tr!(
+            "另一个同步正在进行，请稍后重试",
+            "Another sync is in progress. Try again later"
+        )),
     }
 }
 
@@ -221,23 +271,39 @@ fn apply_used(pinned: Vec<String>) -> Result<()> {
     })?;
 
     println!(
-        "{} 同步范围：只同步用到的，共 {} 个项目",
-        "✓".green(),
-        in_scope.len()
+        "{}",
+        tr!(
+            "{} 同步范围：只同步用到的，共 {} 个项目",
+            "{} Sync scope: only projects in use, {} in total",
+            "✓".green(),
+            in_scope.len()
+        )
     );
     if was_full
         && !repo
             .sparse()
             .is_some_and(|sparse| sparse.is_partial_clone())
     {
-        println!("  已下载的历史仍占用磁盘，重新克隆仓库才能释放");
+        println!(
+            "{}",
+            tr!(
+                "  已下载的历史仍占用磁盘，重新克隆仓库才能释放",
+                "  History already downloaded still takes up disk space; clone the repository again to free it"
+            )
+        );
     }
     Ok(())
 }
 
 fn show(repo: &dyn Scm, filter: &FilterConfig) -> Result<()> {
     if repo.sparse().is_none() {
-        println!("同步范围：全部项目（这个仓库不是 git，不支持按需同步）");
+        println!(
+            "{}",
+            tr!(
+                "同步范围：全部项目（这个仓库不是 git，不支持按需同步）",
+                "Sync scope: all projects (this repository is not git, so a partial scope is not supported)"
+            )
+        );
         return Ok(());
     }
     let projects = scope::repo_projects(repo, filter)?;
@@ -245,11 +311,21 @@ fn show(repo: &dyn Scm, filter: &FilterConfig) -> Result<()> {
     let partial = scope::is_partial_checkout(repo)?;
     if filter.sync_scope.mode == SyncScopeMode::All {
         println!(
-            "同步范围：全部项目（{} 个项目，{sessions} 个会话）",
-            projects.len()
+            "{}",
+            tr!(
+                "同步范围：全部项目（{} 个项目，{sessions} 个会话）",
+                "Sync scope: all projects ({} projects, {sessions} sessions)",
+                projects.len()
+            )
         );
         if partial {
-            println!("仓库目前只检出了一部分，运行 `{BINARY_NAME} scope all` 取回其余项目");
+            println!(
+                "{}",
+                tr!(
+                    "仓库目前只检出了一部分，运行 `{BINARY_NAME} scope all` 取回其余项目",
+                    "Only part of the repository is checked out. Run `{BINARY_NAME} scope all` to fetch the other projects"
+                )
+            );
         }
         return Ok(());
     }
@@ -257,22 +333,32 @@ fn show(repo: &dyn Scm, filter: &FilterConfig) -> Result<()> {
     let local = scope::local_projects(filter)?;
     let in_scope = scope::projects_in_scope(filter)?;
     println!(
-        "同步范围：只同步用到的（{} 个项目，仓库共 {} 个）",
-        in_scope.len(),
-        projects.len()
+        "{}",
+        tr!(
+            "同步范围：只同步用到的（{} 个项目，仓库共 {} 个）",
+            "Sync scope: only projects in use ({} of {} in the repository)",
+            in_scope.len(),
+            projects.len()
+        )
     );
     if !partial {
-        println!("仓库目前是全量检出，运行 `{BINARY_NAME} scope used` 生效");
+        println!(
+            "{}",
+            tr!(
+                "仓库目前是全量检出，运行 `{BINARY_NAME} scope used` 生效",
+                "The repository is fully checked out. Run `{BINARY_NAME} scope used` to apply this scope"
+            )
+        );
     }
     for name in &in_scope {
         let count = match projects.get(name) {
-            Some(count) => format!("{count} 个会话"),
-            None => "仓库里还没有".to_string(),
+            Some(count) => tr!("{count} 个会话", "{count} sessions"),
+            None => tr!("仓库里还没有", "not in the repository yet"),
         };
         let origin = if local.contains(name) {
-            "本机已有"
+            tr!("本机已有", "on this device")
         } else {
-            "已加入"
+            tr!("已加入", "added")
         };
         println!("  {name}  {count}  {origin}");
     }
@@ -282,7 +368,14 @@ fn show(repo: &dyn Scm, filter: &FilterConfig) -> Result<()> {
         .map(|(name, count)| format!("{name} ({count})"))
         .collect();
     if !outside.is_empty() {
-        println!("未同步：{}", outside.join("、"));
+        println!(
+            "{}",
+            tr!(
+                "未同步：{}",
+                "Not synced: {}",
+                outside.join(&tr!("、", ", "))
+            )
+        );
     }
     Ok(())
 }

@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::i18n::Language;
 use crate::scm::Backend;
+use crate::tr;
 
 /// Configuration sync settings stored in FilterConfig
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -448,7 +450,32 @@ impl Default for FilterConfig {
     }
 }
 
+/// A switch value for display.
+pub(crate) fn true_false(value: bool) -> String {
+    if value {
+        tr!("是", "true")
+    } else {
+        tr!("否", "false")
+    }
+}
+
+/// A language as its own readers call it.
+pub fn language_name(language: Language) -> &'static str {
+    match language {
+        Language::Zh => "中文",
+        Language::En => "English",
+    }
+}
+
 impl FilterConfig {
+    /// The saved interface language; Chinese when unset or unknown.
+    pub fn interface_language(&self) -> Language {
+        self.language
+            .as_deref()
+            .and_then(Language::parse)
+            .unwrap_or(Language::Zh)
+    }
+
     /// Create a default config with no file-size limit.
     ///
     /// Useful for session scanning where we want to read all files
@@ -468,11 +495,16 @@ impl FilterConfig {
             return Ok(Self::default());
         }
 
-        let content = fs::read_to_string(&config_path)
-            .with_context(|| format!("Failed to read config file: {}", config_path.display()))?;
+        let content = fs::read_to_string(&config_path).with_context(|| {
+            tr!(
+                "读取配置文件失败: {}",
+                "Failed to read config file: {}",
+                config_path.display()
+            )
+        })?;
 
-        let config: FilterConfig =
-            toml::from_str(&content).context("Failed to parse config file")?;
+        let config: FilterConfig = toml::from_str(&content)
+            .with_context(|| tr!("配置文件格式有误", "Failed to parse config file"))?;
 
         Ok(config)
     }
@@ -481,15 +513,27 @@ impl FilterConfig {
     pub fn save(&self) -> Result<()> {
         let config_path = Self::config_path()?;
         let lock_path = config_path.with_file_name("config.toml.lock");
-        let _lock = crate::atomic_file::FileLock::acquire(&lock_path)
-            .with_context(|| format!("Failed to lock config file: {}", config_path.display()))?;
+        let _lock = crate::atomic_file::FileLock::acquire(&lock_path).with_context(|| {
+            tr!(
+                "锁定配置文件失败: {}",
+                "Failed to lock config file: {}",
+                config_path.display()
+            )
+        })?;
         self.save_locked(&config_path)
     }
 
     fn save_locked(&self, config_path: &Path) -> Result<()> {
         let content = toml::to_string_pretty(self).context("Failed to serialize config")?;
-        crate::atomic_file::persist_bytes_atomic(config_path, content.as_bytes())
-            .with_context(|| format!("Failed to write config file: {}", config_path.display()))?;
+        crate::atomic_file::persist_bytes_atomic(config_path, content.as_bytes()).with_context(
+            || {
+                tr!(
+                    "写入配置文件失败: {}",
+                    "Failed to write config file: {}",
+                    config_path.display()
+                )
+            },
+        )?;
         Ok(())
     }
 
@@ -502,12 +546,23 @@ impl FilterConfig {
     pub fn update_locked(update: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let config_path = Self::config_path()?;
         let lock_path = config_path.with_file_name("config.toml.lock");
-        let _lock = crate::atomic_file::FileLock::acquire(&lock_path)
-            .with_context(|| format!("Failed to lock config file: {}", config_path.display()))?;
+        let _lock = crate::atomic_file::FileLock::acquire(&lock_path).with_context(|| {
+            tr!(
+                "锁定配置文件失败: {}",
+                "Failed to lock config file: {}",
+                config_path.display()
+            )
+        })?;
         let mut config = if config_path.exists() {
-            let content = fs::read_to_string(&config_path)
-                .with_context(|| format!("Failed to read config file: {}", config_path.display()))?;
-            toml::from_str(&content).context("Failed to parse config file")?
+            let content = fs::read_to_string(&config_path).with_context(|| {
+                tr!(
+                    "读取配置文件失败: {}",
+                    "Failed to read config file: {}",
+                    config_path.display()
+                )
+            })?;
+            toml::from_str(&content)
+                .with_context(|| tr!("配置文件格式有误", "Failed to parse config file"))?
         } else {
             Self::default()
         };
@@ -596,10 +651,11 @@ impl FilterConfig {
         match self.scm_backend.to_lowercase().as_str() {
             "git" => Ok(Backend::Git),
             "mercurial" | "hg" => Ok(Backend::Mercurial),
-            other => bail!(
+            other => bail!(tr!(
+                "不支持的版本管理后端 '{}'，可选 git 或 mercurial",
                 "Unknown SCM backend: '{}'. Use 'git' or 'mercurial'.",
                 other
-            ),
+            )),
         }
     }
 
@@ -633,11 +689,12 @@ impl FilterConfig {
     pub fn validate(&self) -> Result<()> {
         let _ = self.root_mappings()?;
         if self.enable_lfs && self.scm_backend.to_lowercase() != "git" {
-            bail!(
+            bail!(tr!(
+                "Git LFS 只支持 git 后端，当前后端: '{}'",
                 "Git LFS is only supported with the 'git' backend. \
                  Current backend: '{}'",
                 self.scm_backend
-            );
+            ));
         }
         Ok(())
     }
@@ -694,39 +751,55 @@ pub fn update_config(
 ) -> Result<()> {
     if let Some(mb) = max_file_size_mb {
         if !MAX_FILE_SIZE_MB_RANGE.contains(&mb) {
-            bail!(
+            bail!(tr!(
                 "--max-file-size-mb 必须在 {}–{} 之间（GitHub 单文件上限为 100 MB），收到 {mb}",
+                "--max-file-size-mb must be {}–{} (GitHub rejects files over 100 MB), got {mb}",
                 MAX_FILE_SIZE_MB_RANGE.start(),
                 MAX_FILE_SIZE_MB_RANGE.end()
-            );
+            ));
         }
     }
     let config_path = FilterConfig::config_path()?;
     let lock_path = config_path.with_file_name("config.toml.lock");
-    let _lock = crate::atomic_file::FileLock::acquire(&lock_path)
-        .with_context(|| format!("Failed to lock config file: {}", config_path.display()))?;
+    let _lock = crate::atomic_file::FileLock::acquire(&lock_path).with_context(|| {
+        tr!(
+            "锁定配置文件失败: {}",
+            "Failed to lock config file: {}",
+            config_path.display()
+        )
+    })?;
     let mut config = if config_path.exists() {
-        let content = fs::read_to_string(&config_path)
-            .with_context(|| format!("Failed to read config file: {}", config_path.display()))?;
-        toml::from_str(&content).context("Failed to parse config file")?
+        let content = fs::read_to_string(&config_path).with_context(|| {
+            tr!(
+                "读取配置文件失败: {}",
+                "Failed to read config file: {}",
+                config_path.display()
+            )
+        })?;
+        toml::from_str(&content)
+            .with_context(|| tr!("配置文件格式有误", "Failed to parse config file"))?
     } else {
         FilterConfig::default()
     };
 
     if let Some(language) = language {
-        let Some(parsed) = crate::i18n::Language::parse(&language) else {
-            bail!("--language: zh | en");
+        let Some(parsed) = Language::parse(&language) else {
+            bail!(tr!("--language 只能是 zh 或 en", "--language: zh | en"));
         };
         config.language = Some(parsed.code().to_string());
         crate::i18n::set(parsed);
-        println!("{}", crate::tr!("界面语言：中文", "Language: English").green());
+        println!("{}", tr!("界面语言：中文", "Language: English").green());
     }
 
     if let Some(days) = exclude_older_than {
         config.exclude_older_than_days = Some(days);
         println!(
             "{}",
-            format!("Set exclude_older_than_days to {days} days").green()
+            tr!(
+                "不同步超过 {days} 天的项目",
+                "Set exclude_older_than_days to {days} days"
+            )
+            .green()
         );
     }
 
@@ -738,7 +811,12 @@ pub fn update_config(
             .collect();
         println!(
             "{}",
-            format!("Set include patterns: {:?}", config.include_patterns).green()
+            tr!(
+                "只同步匹配的项目: {:?}",
+                "Set include patterns: {:?}",
+                config.include_patterns
+            )
+            .green()
         );
     }
 
@@ -750,20 +828,42 @@ pub fn update_config(
             .collect();
         println!(
             "{}",
-            format!("Set exclude patterns: {:?}", config.exclude_patterns).green()
+            tr!(
+                "不同步匹配的项目: {:?}",
+                "Set exclude patterns: {:?}",
+                config.exclude_patterns
+            )
+            .green()
         );
     }
 
     if let Some(exclude_att) = exclude_attachments {
         config.exclude_attachments = exclude_att;
-        println!("{}", format!("Exclude attachments: {exclude_att}").green());
+        println!(
+            "{}",
+            tr!(
+                "不同步附件: {}",
+                "Exclude attachments: {}",
+                true_false(exclude_att)
+            )
+            .green()
+        );
     }
 
     if let Some(lfs) = enable_lfs {
         config.enable_lfs = lfs;
         println!(
             "{}",
-            format!("Git LFS: {}", if lfs { "enabled" } else { "disabled" }).green()
+            tr!(
+                "Git LFS: {}",
+                "Git LFS: {}",
+                if lfs {
+                    tr!("已启用", "enabled")
+                } else {
+                    tr!("已停用", "disabled")
+                }
+            )
+            .green()
         );
     }
 
@@ -775,34 +875,53 @@ pub fn update_config(
             .collect();
         println!(
             "{}",
-            format!("Set LFS patterns: {:?}", config.lfs_patterns).green()
+            tr!(
+                "用 LFS 存这些文件: {:?}",
+                "Set LFS patterns: {:?}",
+                config.lfs_patterns
+            )
+            .green()
         );
     }
 
     if let Some(backend) = scm_backend {
         let backend_lower = backend.to_lowercase();
         if backend_lower != "git" && backend_lower != "mercurial" && backend_lower != "hg" {
-            bail!(
+            bail!(tr!(
+                "无效的版本管理后端 '{}'，可选 git 或 mercurial",
                 "Invalid SCM backend: '{}'. Use 'git' or 'mercurial'.",
                 backend
-            );
+            ));
         }
         config.scm_backend = backend_lower;
         println!(
             "{}",
-            format!("Set SCM backend: {}", config.scm_backend).green()
+            tr!(
+                "版本管理后端: {}",
+                "Set SCM backend: {}",
+                config.scm_backend
+            )
+            .green()
         );
     }
 
     if let Some(subdir) = sync_subdirectory {
         let subdir_trimmed = subdir.trim().to_string();
         if subdir_trimmed.is_empty() {
-            bail!("Sync subdirectory cannot be empty");
+            bail!(tr!(
+                "同步子目录不能为空",
+                "Sync subdirectory cannot be empty"
+            ));
         }
         config.sync_subdirectory = subdir_trimmed;
         println!(
             "{}",
-            format!("Set sync subdirectory: {}", config.sync_subdirectory).green()
+            tr!(
+                "同步子目录: {}",
+                "Set sync subdirectory: {}",
+                config.sync_subdirectory
+            )
+            .green()
         );
     }
 
@@ -810,49 +929,68 @@ pub fn update_config(
         // Check if mode is actually changing
         if config.use_project_name_only != project_name_only {
             println!();
-            println!("{}", "⚠️  同步模式切换警告".yellow().bold());
+            println!(
+                "{}",
+                tr!("⚠️  同步模式切换警告", "⚠️  Sync mode is changing")
+                    .yellow()
+                    .bold()
+            );
             println!("{}", "─".repeat(50).dimmed());
 
             if project_name_only {
                 // Switching to multi-device mode
                 println!(
                     "{}",
-                    "正在从「单设备备份」切换到「多设备同步」模式".yellow()
+                    tr!(
+                        "正在从「单设备备份」切换到「多设备同步」模式",
+                        "Switching from single-device backup to multi-device sync"
+                    )
+                    .yellow()
                 );
                 println!();
-                println!("影响：");
+                println!("{}", tr!("影响：", "What changes:"));
                 println!(
-                    "  {} 新推送的文件将使用项目名格式（如 {}）",
-                    "•".cyan(),
-                    "n8n-workflow/".green()
+                    "{}",
+                    tr!(
+                        "  {} 新推送的文件将使用项目名格式（如 {}）",
+                        "  {} New pushes use project-name directories (e.g. {})",
+                        "•".cyan(),
+                        "n8n-workflow/".green()
+                    )
                 );
-                println!(
-                    "  {} 已有的完整路径格式目录（如 {}）不会自动清理",
+                println!("{}", tr!("  {} 已有的完整路径格式目录（如 {}）不会自动清理", "  {} Existing full-path directories (e.g. {}) are not cleaned up automatically",
                     "•".cyan(),
                     "-Users-.../".dimmed()
-                );
+                ));
                 println!();
-                println!("建议：手动清理同步仓库中的完整路径格式目录，避免数据重复。");
+                println!("{}", tr!("建议：手动清理同步仓库中的完整路径格式目录，避免数据重复。", "Tip: remove the full-path directories from the sync repo to avoid duplicates."));
             } else {
                 // Switching to single-device mode
                 println!(
                     "{}",
-                    "正在从「多设备同步」切换到「单设备备份」模式".yellow()
+                    tr!(
+                        "正在从「多设备同步」切换到「单设备备份」模式",
+                        "Switching from multi-device sync to single-device backup"
+                    )
+                    .yellow()
                 );
                 println!();
-                println!("影响：");
+                println!("{}", tr!("影响：", "What changes:"));
                 println!(
-                    "  {} 新推送的文件将使用完整路径格式（如 {}）",
-                    "•".cyan(),
-                    "-Users-xxx-project/".dimmed()
+                    "{}",
+                    tr!(
+                        "  {} 新推送的文件将使用完整路径格式（如 {}）",
+                        "  {} New pushes use full-path directories (e.g. {})",
+                        "•".cyan(),
+                        "-Users-xxx-project/".dimmed()
+                    )
                 );
-                println!(
-                    "  {} 已有的项目名格式目录（如 {}）不会自动清理",
+                println!("{}", tr!("  {} 已有的项目名格式目录（如 {}）不会自动清理", "  {} Existing project-name directories (e.g. {}) are not cleaned up automatically",
                     "•".cyan(),
                     "n8n-workflow/".green()
-                );
+                ));
                 println!();
-                println!("注意：此模式不支持跨设备同步（路径不同会被视为不同项目）。");
+                println!("{}", tr!("注意：此模式不支持跨设备同步（路径不同会被视为不同项目）。", "Note: this mode does not sync across devices (different paths count as different projects)."));
             }
             println!("{}", "─".repeat(50).dimmed());
             println!();
@@ -861,12 +999,13 @@ pub fn update_config(
         config.use_project_name_only = project_name_only;
         println!(
             "{}",
-            format!(
+            tr!(
+                "只按项目名匹配: {}",
                 "Use project name only: {}",
                 if project_name_only {
-                    "enabled (multi-device mode)"
+                    tr!("已启用（多设备同步）", "enabled (multi-device mode)")
                 } else {
-                    "disabled (full path mode)"
+                    tr!("已停用（使用完整路径）", "disabled (full path mode)")
                 }
             )
             .green()
@@ -875,14 +1014,22 @@ pub fn update_config(
 
     if let Some(mb) = max_file_size_mb {
         config.max_file_size_bytes = mb * 1024 * 1024;
-        println!("{}", format!("单文件大小上限：{mb} MB").green());
+        println!(
+            "{}",
+            tr!("单文件大小上限：{mb} MB", "Max file size: {mb} MB").green()
+        );
     }
 
     // Validate configuration before saving
     config.validate()?;
 
     config.save_locked(&config_path)?;
-    println!("{}", "Configuration saved successfully!".green().bold());
+    println!(
+        "{}",
+        tr!("设置已保存", "Configuration saved successfully!")
+            .green()
+            .bold()
+    );
 
     Ok(())
 }
@@ -891,148 +1038,174 @@ pub fn update_config(
 pub fn show_config() -> Result<()> {
     let config = FilterConfig::load()?;
 
-    println!("{}", "Current Filter Configuration:".bold());
     println!(
-        "  {}: {}",
-        "Exclude older than".cyan(),
-        config
-            .exclude_older_than_days
-            .map(|d| format!("{d} days"))
-            .unwrap_or_else(|| "Not set".to_string())
+        "{}: {}",
+        tr!("界面语言", "Interface language").bold(),
+        language_name(crate::i18n::current()).green()
+    );
+    println!();
+
+    println!(
+        "{}",
+        tr!("当前同步规则:", "Current Filter Configuration:").bold()
     );
     println!(
         "  {}: {}",
-        "Include patterns".cyan(),
+        tr!("不同步超过", "Exclude older than").cyan(),
+        config
+            .exclude_older_than_days
+            .map(|d| tr!("{d} 天", "{d} days"))
+            .unwrap_or_else(|| tr!("未设置", "Not set"))
+    );
+    println!(
+        "  {}: {}",
+        tr!("只同步匹配的项目", "Include patterns").cyan(),
         if config.include_patterns.is_empty() {
-            "None (all included)".to_string()
+            tr!("无（同步全部）", "None (all included)")
         } else {
             config.include_patterns.join(", ")
         }
     );
     println!(
         "  {}: {}",
-        "Exclude patterns".cyan(),
+        tr!("不同步匹配的项目", "Exclude patterns").cyan(),
         if config.exclude_patterns.is_empty() {
-            "None".to_string()
+            tr!("无", "None")
         } else {
             config.exclude_patterns.join(", ")
         }
     );
     println!(
-        "  {}: {} bytes ({:.2} MB)",
-        "Max file size".cyan(),
-        config.max_file_size_bytes,
-        config.max_file_size_bytes as f64 / (1024.0 * 1024.0)
+        "{}",
+        tr!(
+            "  {}: {} 字节 ({:.2} MB)",
+            "  {}: {} bytes ({:.2} MB)",
+            tr!("单文件大小上限", "Max file size").cyan(),
+            config.max_file_size_bytes,
+            config.max_file_size_bytes as f64 / (1024.0 * 1024.0)
+        )
     );
     println!(
         "  {}: {}",
-        "Exclude attachments".cyan(),
+        tr!("不同步附件", "Exclude attachments").cyan(),
         if config.exclude_attachments {
-            "Yes (only .jsonl files)".green()
+            tr!("是（只同步 .jsonl 文件）", "Yes (only .jsonl files)").green()
         } else {
-            "No (all files)".yellow()
+            tr!("否（同步全部文件）", "No (all files)").yellow()
         }
     );
     println!(
         "  {}: {}",
         "Git LFS".cyan(),
         if config.enable_lfs {
-            format!("Enabled (patterns: {})", config.lfs_patterns.join(", ")).green()
+            tr!(
+                "已启用（匹配: {}）",
+                "Enabled (patterns: {})",
+                config.lfs_patterns.join(", ")
+            )
+            .green()
         } else {
-            "Disabled".yellow()
+            tr!("未启用", "Disabled").yellow()
         }
     );
-    println!("  {}: {}", "SCM backend".cyan(), config.scm_backend.green());
     println!(
         "  {}: {}",
-        "Sync subdirectory".cyan(),
+        tr!("版本管理后端", "SCM backend").cyan(),
+        config.scm_backend.green()
+    );
+    println!(
+        "  {}: {}",
+        tr!("同步子目录", "Sync subdirectory").cyan(),
         config.sync_subdirectory.green()
     );
     println!(
         "  {}: {}",
-        "Use project name only".cyan(),
+        tr!("只按项目名匹配", "Use project name only").cyan(),
         if config.use_project_name_only {
-            "Yes (multi-device mode)".green()
+            tr!("是（多设备同步）", "Yes (multi-device mode)").green()
         } else {
-            "No (full path mode)".yellow()
+            tr!("否（使用完整路径）", "No (full path mode)").yellow()
         }
     );
 
     // Show config sync settings
     println!();
-    println!("{}", "Configuration Sync Settings:".bold());
+    println!(
+        "{}",
+        tr!("配置同步:", "Configuration Sync Settings:").bold()
+    );
     println!(
         "  {}: {}",
-        "Config sync enabled".cyan(),
+        tr!("同步配置文件", "Config sync enabled").cyan(),
         if config.config_sync.enabled {
-            "Yes".green()
+            tr!("是", "Yes").green()
         } else {
-            "No".yellow()
+            tr!("否", "No").yellow()
         }
     );
     if config.config_sync.enabled {
         println!(
             "  {}: {}",
-            "Device name".cyan(),
+            tr!("设备名称", "Device name").cyan(),
             config.config_sync.get_device_name().green()
         );
         println!(
             "  {}: {}",
-            "Push with config".cyan(),
+            tr!("随推送同步配置", "Push with config").cyan(),
             if config.config_sync.push_with_config {
-                "Yes (auto-sync on push)".green()
+                tr!("是（推送时自动同步）", "Yes (auto-sync on push)").green()
             } else {
-                "No (manual only)".dimmed()
+                tr!("否（仅手动）", "No (manual only)").dimmed()
             }
         );
         println!(
             "  {}: {}",
-            "Sync settings.json".cyan(),
+            tr!("同步 settings.json", "Sync settings.json").cyan(),
             if config.config_sync.sync_settings {
-                "Yes"
+                tr!("是", "Yes")
             } else {
-                "No"
+                tr!("否", "No")
             }
         );
         println!(
             "  {}: {}",
-            "Sync CLAUDE.md".cyan(),
+            tr!("同步 CLAUDE.md", "Sync CLAUDE.md").cyan(),
             if config.config_sync.sync_claude_md {
-                "Yes"
+                tr!("是", "Yes")
             } else {
-                "No"
+                tr!("否", "No")
             }
         );
         println!(
             "  {}: {}",
-            "Sync hooks".cyan(),
+            tr!("同步 hooks", "Sync hooks").cyan(),
             if config.config_sync.sync_hooks {
-                "Yes"
+                tr!("是", "Yes")
             } else {
-                "No"
+                tr!("否", "No")
             }
         );
         println!(
             "  {}: {}",
-            "Sync skills list".cyan(),
+            tr!("同步 skills 列表", "Sync skills list").cyan(),
             if config.config_sync.sync_skills_list {
-                "Yes"
+                tr!("是", "Yes")
             } else {
-                "No"
+                tr!("否", "No")
             }
         );
     }
 
     // Show auto memory settings
     println!();
-    println!("{}", "Auto Memory Settings:".bold());
+    println!("{}", tr!("自动记忆:", "Auto Memory Settings:").bold());
     println!(
         "  {}: {}",
-        "Auto memory sync".cyan(),
+        tr!("同步自动记忆", "Auto memory sync").cyan(),
         if config.auto_memory.enabled {
-            "Enabled".green()
+            tr!("已启用", "Enabled").green()
         } else {
-            "Disabled".yellow()
+            tr!("未启用", "Disabled").yellow()
         }
     );
 
@@ -1042,6 +1215,17 @@ pub fn show_config() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_language_falls_back_to_chinese() {
+        let with = |language: Option<&str>| FilterConfig {
+            language: language.map(str::to_string),
+            ..FilterConfig::default()
+        };
+        assert_eq!(with(None).interface_language(), Language::Zh);
+        assert_eq!(with(Some("en")).interface_language(), Language::En);
+        assert_eq!(with(Some("fr")).interface_language(), Language::Zh);
+    }
 
     #[test]
     fn test_glob_match() {
@@ -1122,12 +1306,14 @@ new_project_check = false
         let target = temp.path().join("volume/projects/current");
         let trusted_root = temp.path().join("volume/projects");
         let mut latest = FilterConfig::default();
-        latest.project_roots.push(crate::project_roots::ProjectRootMapping {
-            project_dir: "current".into(),
-            target: target.clone(),
-            trusted_root,
-            volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C6".into(),
-        });
+        latest
+            .project_roots
+            .push(crate::project_roots::ProjectRootMapping {
+                project_dir: "current".into(),
+                target: target.clone(),
+                trusted_root,
+                volume_uuid: "AF9C9871-18AE-40C9-8D18-624E415520C6".into(),
+            });
         latest.save().unwrap();
 
         FilterConfig::update_locked(|config| {

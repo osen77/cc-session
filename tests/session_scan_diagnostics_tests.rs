@@ -205,7 +205,7 @@ fn overview_search_and_show_json_include_scan_contract_and_log_id() {
     );
     assert_success(&overview);
     assert_no_path_leak(&overview, &overview_log, home.path(), config.path());
-    assert!(!String::from_utf8_lossy(&overview.stderr).contains("Session scan incomplete"));
+    assert!(!String::from_utf8_lossy(&overview.stderr).contains("会话扫描不完整"));
     let overview_json: Value = serde_json::from_slice(&overview.stdout).expect("overview JSON");
     let overview_id = assert_json_contract(&overview_json);
     assert_log_contains_invocation(&overview_log, &overview_id);
@@ -223,7 +223,7 @@ fn overview_search_and_show_json_include_scan_contract_and_log_id() {
     );
     assert_success(&search);
     assert_no_path_leak(&search, &search_log, home.path(), config.path());
-    assert!(!String::from_utf8_lossy(&search.stderr).contains("Session scan incomplete"));
+    assert!(!String::from_utf8_lossy(&search.stderr).contains("会话扫描不完整"));
     let search_json: Value = serde_json::from_slice(&search.stdout).expect("search JSON");
     let search_id = assert_json_contract(&search_json);
     assert_log_contains_invocation(&search_log, &search_id);
@@ -241,7 +241,7 @@ fn overview_search_and_show_json_include_scan_contract_and_log_id() {
     );
     assert_success(&show);
     assert_no_path_leak(&show, &show_log, home.path(), config.path());
-    assert!(!String::from_utf8_lossy(&show.stderr).contains("Session scan incomplete"));
+    assert!(!String::from_utf8_lossy(&show.stderr).contains("会话扫描不完整"));
     let show_json: Value = serde_json::from_slice(&show.stdout).expect("show JSON");
     let show_id = assert_json_contract(&show_json);
     assert_log_contains_invocation(&show_log, &show_id);
@@ -280,7 +280,7 @@ fn degraded_text_commands_emit_one_aggregate_warning_without_paths() {
     );
     let degraded_json_stderr = String::from_utf8_lossy(&degraded_json.stderr);
     assert!(!degraded_json_stderr.contains("session scan warning"));
-    assert!(!degraded_json_stderr.contains("WARNING: Session scan incomplete:"));
+    assert!(!degraded_json_stderr.contains("警告: 会话扫描不完整"));
 
     let commands: &[&[&str]] = &[
         &["session", "list"],
@@ -299,7 +299,7 @@ fn degraded_text_commands_emit_one_aggregate_warning_without_paths() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let aggregate_warnings: Vec<&str> = stderr
             .lines()
-            .filter(|line| line.starts_with("WARNING: Session scan incomplete:"))
+            .filter(|line| line.starts_with("警告: 会话扫描不完整"))
             .collect();
         assert_eq!(aggregate_warnings.len(), 1, "stderr was:\n{stderr}");
         assert!(!stdout.is_empty(), "business stdout was empty for {args:?}");
@@ -404,7 +404,7 @@ fn cache_version_mismatch_rebuilds_quietly_without_degrading_the_scan() {
     // upgrade costs the user nothing to read.
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !stderr.contains("Session scan incomplete"),
+        !stderr.contains("会话扫描不完整"),
         "routine rebuild must not warn: {stderr}"
     );
     assert!(

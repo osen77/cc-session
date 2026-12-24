@@ -251,7 +251,7 @@ fn source_qualified_show_resolves_ambiguous_ids_and_text_search_has_source_rows(
     let fixture = Fixture::new();
     let ambiguous = fixture.run(&["session", "show", "shared", "--head", "1"]);
     assert!(!ambiguous.status.success());
-    assert!(stderr(&ambiguous).contains("Ambiguous session ID 'shared'"));
+    assert!(stderr(&ambiguous).contains("会话 ID 'shared' 对应多个会话"));
 
     let text = fixture.run(&["session", "search", "needle", "--source", "omp"]);
     assert!(text.status.success(), "{}", stderr(&text));
@@ -295,12 +295,12 @@ fn recycled_sessions_appear_in_search_show_and_include_hidden_list_only() {
 
     let hidden_list = fixture.run(&["session", "list", "--include-hidden"]);
     assert!(hidden_list.status.success(), "{}", stderr(&hidden_list));
-    assert!(stdout(&hidden_list).contains("[recycled]"));
-    assert!(stdout(&hidden_list).contains("[hidden]"));
+    assert!(stdout(&hidden_list).contains("[回收区]"));
+    assert!(stdout(&hidden_list).contains("[已隐藏]"));
 
     let folded = fixture.run(&["session", "search", "recycled-keyword"]);
     assert!(folded.status.success());
-    assert!(!stdout(&folded).contains("[recycled]"));
+    assert!(!stdout(&folded).contains("[回收区]"));
     assert!(stdout(&folded).contains("回收区另有 1 个会话命中"));
     let folded = fixture.run(&["session", "search", "recycled-keyword", "--json"]);
     let payload: Value = serde_json::from_str(&stdout(&folded)).expect("folded JSON");
@@ -309,7 +309,7 @@ fn recycled_sessions_appear_in_search_show_and_include_hidden_list_only() {
 
     let search = fixture.run(&["session", "search", "recycled-keyword", "--include-hidden"]);
     assert!(search.status.success(), "{}", stderr(&search));
-    assert!(stdout(&search).contains("[recycled]"));
+    assert!(stdout(&search).contains("[回收区]"));
 
     let search_json = fixture.run(&[
         "session",
@@ -344,7 +344,7 @@ fn recycled_sessions_appear_in_search_show_and_include_hidden_list_only() {
         "session", "show", "recycled", "--source", "claude", "--head", "1",
     ]);
     assert!(show_text.status.success(), "{}", stderr(&show_text));
-    assert!(stdout(&show_text).contains("[recycled]"));
+    assert!(stdout(&show_text).contains("[回收区]"));
 }
 
 #[test]
@@ -421,10 +421,10 @@ fn include_hidden_help_describes_hidden_and_recycled_only() {
     assert!(output.status.success(), "{}", stderr(&output));
     let help = stdout(&output);
     assert!(
-        help.contains("hidden") && help.contains("recycled"),
+        help.contains("已隐藏") && help.contains("回收区"),
         "{help}"
     );
-    assert!(!help.contains("purged"), "{help}");
+    assert!(!help.contains("清除"), "{help}");
 }
 
 #[test]
@@ -436,7 +436,7 @@ fn restore_without_recycled_copy_reports_exact_non_claude_error() {
         assert!(!output.status.success());
         assert!(
             stderr(&output).contains(&format!(
-                "No local recycled copy is available for {label} session shared"
+                "本机没有 {label} 会话 shared 的回收副本"
             )),
             "{}",
             stderr(&output)
@@ -485,7 +485,7 @@ fn source_all_does_not_fallback_to_claude_for_missing_codex_or_omp_recycled_copy
         );
         assert!(
             stderr(&output).contains(&format!(
-                "No local recycled copy is available for {label} session {id}"
+                "本机没有 {label} 会话 {id} 的回收副本"
             )),
             "{}",
             stderr(&output)
@@ -522,7 +522,7 @@ fn hidden_state_only_restore_fails_without_changing_state() {
         stdout(&output)
     );
     assert!(
-        stderr(&output).contains("no scanned local summary"),
+        stderr(&output).contains("本机没有扫描到它"),
         "{}",
         stderr(&output)
     );
@@ -665,7 +665,7 @@ fn degraded_restore_scan_fails_safe_without_changing_hidden_state() {
         stdout(&output)
     );
     assert!(
-        stderr(&output).contains("source scan was incomplete"),
+        stderr(&output).contains("会话没有扫描完整"),
         "{}",
         stderr(&output)
     );
@@ -718,8 +718,8 @@ fn source_all_maintenance_ambiguity_blocks_claude_remote_restore() {
         stdout(&output)
     );
     assert!(
-        stderr(&output).contains("Ambiguous session ID 'ambiguous-id'")
-            && stderr(&output).contains("Specify --source"),
+        stderr(&output).contains("会话 ID 'ambiguous-id' 对应多个会话")
+            && stderr(&output).contains("请用 --source 指定来源"),
         "{}",
         stderr(&output)
     );

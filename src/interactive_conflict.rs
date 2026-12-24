@@ -11,6 +11,7 @@ use crate::sync::session_write::{
     append_merged_entries_guarded, write_new_session_noclobber, AppendSessionWriteOutcome,
     NewSessionWriteOutcome, SessionBaseline,
 };
+use crate::tr;
 
 /// Resolution action chosen by the user
 #[derive(Debug, Clone)]
@@ -31,19 +32,46 @@ impl std::fmt::Display for ResolutionAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ResolutionAction::SmartMerge => {
-                write!(f, "Smart Merge (combine both versions - recommended)")
+                write!(
+                    f,
+                    "{}",
+                    tr!(
+                        "智能合并（合并两边内容，推荐）",
+                        "Smart Merge (combine both versions - recommended)"
+                    )
+                )
             }
-            ResolutionAction::KeepLocal => write!(f, "Keep Local Version (discard remote)"),
+            ResolutionAction::KeepLocal => write!(
+                f,
+                "{}",
+                tr!(
+                    "保留本机版本（丢弃远端）",
+                    "Keep Local Version (discard remote)"
+                )
+            ),
             ResolutionAction::KeepRemote => {
                 write!(
                     f,
-                    "Save Remote as Separate Copy (active local stays unchanged)"
+                    "{}",
+                    tr!(
+                        "远端另存一份（本机会话不变）",
+                        "Save Remote as Separate Copy (active local stays unchanged)"
+                    )
                 )
             }
             ResolutionAction::KeepBoth => {
-                write!(f, "Keep Both (save remote with conflict suffix)")
+                write!(
+                    f,
+                    "{}",
+                    tr!(
+                        "两份都保留（远端文件名加冲突后缀）",
+                        "Keep Both (save remote with conflict suffix)"
+                    )
+                )
             }
-            ResolutionAction::ViewDetails => write!(f, "View Detailed Comparison"),
+            ResolutionAction::ViewDetails => {
+                write!(f, "{}", tr!("查看详细对比", "View Detailed Comparison"))
+            }
         }
     }
 }
@@ -96,57 +124,101 @@ pub fn is_interactive() -> bool {
 /// Display detailed conflict information
 fn display_conflict_details(conflict: &Conflict) {
     println!("\n{}", "=".repeat(80).cyan());
-    println!("{}", "Conflict Details".bold().cyan());
+    println!("{}", tr!("冲突详情", "Conflict Details").bold().cyan());
     println!("{}", "=".repeat(80).cyan());
-
-    println!("\n{} {}", "Session ID:".bold(), conflict.session_id.cyan());
 
     println!(
         "\n{} {}",
-        "Local File:".bold().green(),
+        tr!("会话 ID:", "Session ID:").bold(),
+        conflict.session_id.cyan()
+    );
+
+    println!(
+        "\n{} {}",
+        tr!("本机文件:", "Local File:").bold().green(),
         conflict.local_file.display()
     );
     println!(
-        "  {} messages",
-        conflict.local_message_count.to_string().green()
+        "{}",
+        tr!(
+            "  {} 条消息",
+            "  {} messages",
+            conflict.local_message_count.to_string().green()
+        )
     );
     if let Some(ts) = &conflict.local_timestamp {
-        println!("  Last updated: {}", ts.dimmed());
+        println!(
+            "{}",
+            tr!("  最近更新: {}", "  Last updated: {}", ts.dimmed())
+        );
     }
-    println!("  Content hash: {}", &conflict.local_hash[..16].dimmed());
+    println!(
+        "{}",
+        tr!(
+            "  内容哈希: {}",
+            "  Content hash: {}",
+            &conflict.local_hash[..16].dimmed()
+        )
+    );
 
     println!(
         "\n{} {}",
-        "Remote File:".bold().yellow(),
+        tr!("远端文件:", "Remote File:").bold().yellow(),
         conflict.remote_file.display()
     );
     println!(
-        "  {} messages",
-        conflict.remote_message_count.to_string().yellow()
+        "{}",
+        tr!(
+            "  {} 条消息",
+            "  {} messages",
+            conflict.remote_message_count.to_string().yellow()
+        )
     );
     if let Some(ts) = &conflict.remote_timestamp {
-        println!("  Last updated: {}", ts.dimmed());
+        println!(
+            "{}",
+            tr!("  最近更新: {}", "  Last updated: {}", ts.dimmed())
+        );
     }
-    println!("  Content hash: {}", &conflict.remote_hash[..16].dimmed());
+    println!(
+        "{}",
+        tr!(
+            "  内容哈希: {}",
+            "  Content hash: {}",
+            &conflict.remote_hash[..16].dimmed()
+        )
+    );
 
     // Highlight the differences
     let msg_diff = conflict.remote_message_count as i32 - conflict.local_message_count as i32;
     if msg_diff > 0 {
         println!(
-            "\n{} Remote has {} more messages",
-            "→".yellow(),
-            msg_diff.to_string().yellow().bold()
+            "{}",
+            tr!(
+                "\n{} 远端多 {} 条消息",
+                "\n{} Remote has {} more messages",
+                "→".yellow(),
+                msg_diff.to_string().yellow().bold()
+            )
         );
     } else if msg_diff < 0 {
         println!(
-            "\n{} Local has {} more messages",
-            "→".green(),
-            (-msg_diff).to_string().green().bold()
+            "{}",
+            tr!(
+                "\n{} 本机多 {} 条消息",
+                "\n{} Local has {} more messages",
+                "→".green(),
+                (-msg_diff).to_string().green().bold()
+            )
         );
     } else {
         println!(
-            "\n{} Both have the same number of messages, but content differs",
-            "→".cyan()
+            "{}",
+            tr!(
+                "\n{} 两边消息数相同，但内容不同",
+                "\n{} Both have the same number of messages, but content differs",
+                "→".cyan()
+            )
         );
     }
 
@@ -156,7 +228,10 @@ fn display_conflict_details(conflict: &Conflict) {
 /// Interactively resolve a single conflict
 fn resolve_conflict_interactive(conflict: &Conflict) -> Result<ResolutionAction> {
     loop {
-        println!("\n{}", "Conflict Detected!".yellow().bold());
+        println!(
+            "\n{}",
+            tr!("发现冲突", "Conflict Detected!").yellow().bold()
+        );
         println!("  {}", conflict.description().dimmed());
 
         let options = vec![
@@ -167,12 +242,18 @@ fn resolve_conflict_interactive(conflict: &Conflict) -> Result<ResolutionAction>
             ResolutionAction::ViewDetails,
         ];
 
-        let action = Select::new("How would you like to resolve this conflict?", options)
+        let action = Select::new(&tr!(
+            "怎么处理这个冲突？",
+            "How would you like to resolve this conflict?"
+        ), options)
             .with_help_message(
-                "Use arrow keys to navigate. Remote preference is saved as a separate copy; active local history is never overwritten",
+                &tr!(
+                    "方向键移动。远端版本只会另存，不会覆盖本机会话",
+                    "Use arrow keys to navigate. Remote preference is saved as a separate copy; active local history is never overwritten"
+                ),
             )
             .prompt()
-            .context("Failed to get resolution action")?;
+            .with_context(|| tr!("未能读取处理方式", "Failed to get resolution action"))?;
 
         match action {
             ResolutionAction::ViewDetails => {
@@ -210,20 +291,30 @@ pub fn resolve_conflicts_interactive_with_sessions(
 
     println!(
         "\n{}",
-        format!("Found {total_conflicts} conflicts to resolve")
-            .yellow()
-            .bold()
+        tr!(
+            "有 {total_conflicts} 个冲突需要处理",
+            "Found {total_conflicts} conflicts to resolve"
+        )
+        .yellow()
+        .bold()
     );
-    println!("{}", "Let's resolve them one by one...".cyan());
+    println!(
+        "{}",
+        tr!("下面逐个处理...", "Let's resolve them one by one...").cyan()
+    );
 
     let mut result = ResolutionResult::new();
 
     for (idx, conflict) in conflicts.iter_mut().enumerate() {
         println!(
-            "\n{} Conflict {} of {}",
-            ">>>".yellow().bold(),
-            (idx + 1).to_string().cyan(),
-            total_conflicts.to_string().cyan()
+            "{}",
+            tr!(
+                "\n{} 冲突 {} / {}",
+                "\n{} Conflict {} of {}",
+                ">>>".yellow().bold(),
+                (idx + 1).to_string().cyan(),
+                total_conflicts.to_string().cyan()
+            )
         );
 
         loop {
@@ -243,52 +334,105 @@ pub fn resolve_conflicts_interactive_with_sessions(
                                         conflict.resolution
                                     {
                                         println!(
-                                        "  {} Smart merged ({} local + {} remote = {} total, {} branches)",
-                                        "✓".green(),
-                                        stats.local_messages,
-                                        stats.remote_messages,
-                                        stats.merged_messages,
-                                        stats.branches_detected
-                                    );
+                                        "{}", tr!(
+                                            "  {} 已智能合并（本机 {} + 远端 {} = 共 {} 条，{} 个分支）",
+                                            "  {} Smart merged ({} local + {} remote = {} total, {} branches)",
+                                            "✓".green(),
+                                            stats.local_messages,
+                                            stats.remote_messages,
+                                            stats.merged_messages,
+                                            stats.branches_detected
+                                        ));
                                     }
                                     result.smart_merge.push(conflict.clone());
                                 }
                                 Err(e) => {
-                                    eprintln!("  {} Smart merge failed: {}", "✗".red(), e);
-                                    eprintln!("  Please choose another resolution method...");
+                                    eprintln!(
+                                        "{}",
+                                        tr!(
+                                            "  {} 智能合并失败: {}",
+                                            "  {} Smart merge failed: {}",
+                                            "✗".red(),
+                                            e
+                                        )
+                                    );
+                                    eprintln!(
+                                        "{}",
+                                        tr!(
+                                            "  请换一种处理方式...",
+                                            "  Please choose another resolution method..."
+                                        )
+                                    );
                                     // Don't add to result, user will be prompted again
                                     continue;
                                 }
                             }
                         } else {
-                            eprintln!("  {} Cannot find local or remote session", "✗".red());
-                            eprintln!("  Please choose another resolution method...");
+                            eprintln!(
+                                "{}",
+                                tr!(
+                                    "  {} 找不到本机或远端会话",
+                                    "  {} Cannot find local or remote session",
+                                    "✗".red()
+                                )
+                            );
+                            eprintln!(
+                                "{}",
+                                tr!(
+                                    "  请换一种处理方式...",
+                                    "  Please choose another resolution method..."
+                                )
+                            );
                             continue;
                         }
                     } else {
-                        eprintln!("  {} Session maps not provided", "✗".red());
-                        eprintln!("  Please choose another resolution method...");
+                        eprintln!(
+                            "{}",
+                            tr!(
+                                "  {} 缺少会话内容，无法合并",
+                                "  {} Session maps not provided",
+                                "✗".red()
+                            )
+                        );
+                        eprintln!(
+                            "{}",
+                            tr!(
+                                "  请换一种处理方式...",
+                                "  Please choose another resolution method..."
+                            )
+                        );
                         continue;
                     }
                 }
                 ResolutionAction::KeepLocal => {
-                    println!("  {} Keeping local version", "✓".green());
+                    println!(
+                        "{}",
+                        tr!(
+                            "  {} 保留本机版本",
+                            "  {} Keeping local version",
+                            "✓".green()
+                        )
+                    );
                     conflict.resolution = ConflictResolution::KeepLocal;
                     result.keep_local.push(conflict.clone());
                 }
                 ResolutionAction::KeepRemote => {
                     println!(
-                        "  {} Saving remote as a separate conflict copy; active local stays unchanged",
-                        "✓".yellow()
-                    );
+                        "{}", tr!(
+                            "  {} 远端版本将另存为冲突副本，本机会话不变",
+                            "  {} Saving remote as a separate conflict copy; active local stays unchanged",
+                            "✓".yellow()
+                        ));
                     conflict.resolution = ConflictResolution::KeepRemote;
                     result.keep_remote.push(conflict.clone());
                 }
                 ResolutionAction::KeepBoth => {
                     println!(
-                        "  {} Keeping both versions (remote will be saved with conflict suffix)",
-                        "✓".cyan()
-                    );
+                        "{}", tr!(
+                            "  {} 两份都保留（远端文件名加冲突后缀）",
+                            "  {} Keeping both versions (remote will be saved with conflict suffix)",
+                            "✓".cyan()
+                        ));
                     // Keep both is handled later with proper renaming
                     result.keep_both.push(conflict.clone());
                 }
@@ -301,36 +445,53 @@ pub fn resolve_conflicts_interactive_with_sessions(
     }
 
     println!("\n{}", "=".repeat(80).green());
-    println!("{}", "Resolution Summary".bold().green());
+    println!("{}", tr!("处理汇总", "Resolution Summary").bold().green());
     println!("{}", "=".repeat(80).green());
     println!(
-        "  Smart Merge: {}",
-        result.smart_merge.len().to_string().cyan()
+        "{}",
+        tr!(
+            "  智能合并: {}",
+            "  Smart Merge: {}",
+            result.smart_merge.len().to_string().cyan()
+        )
     );
     println!(
-        "  Keep Local:  {}",
-        result.keep_local.len().to_string().green()
+        "{}",
+        tr!(
+            "  保留本机: {}",
+            "  Keep Local:  {}",
+            result.keep_local.len().to_string().green()
+        )
     );
     println!(
-        "  Safe Remote Copy: {}",
-        result.keep_remote.len().to_string().yellow()
+        "{}",
+        tr!(
+            "  另存远端: {}",
+            "  Safe Remote Copy: {}",
+            result.keep_remote.len().to_string().yellow()
+        )
     );
     println!(
-        "  Keep Both:   {}",
-        result.keep_both.len().to_string().cyan()
+        "{}",
+        tr!(
+            "  两份都留: {}",
+            "  Keep Both:   {}",
+            result.keep_both.len().to_string().cyan()
+        )
     );
     println!("{}", "=".repeat(80).green());
 
     // Final confirmation
-    let confirm = Confirm::new("Apply these resolutions?")
+    let confirm = Confirm::new(&tr!("按以上方式处理？", "Apply these resolutions?"))
         .with_default(true)
         .prompt()
-        .context("Failed to get confirmation")?;
+        .with_context(|| tr!("未能读取确认结果", "Failed to get confirmation"))?;
 
     if !confirm {
-        return Err(anyhow::anyhow!(
+        return Err(anyhow::anyhow!(tr!(
+            "已取消处理冲突，未做改动。",
             "Resolution cancelled by user. No changes were made."
-        ));
+        )));
     }
 
     Ok(result)
@@ -727,19 +888,13 @@ mod tests {
     #[test]
     fn test_display_resolution_action() {
         let action = ResolutionAction::KeepLocal;
-        assert_eq!(action.to_string(), "Keep Local Version (discard remote)");
+        assert_eq!(action.to_string(), "保留本机版本（丢弃远端）");
 
         let action = ResolutionAction::KeepRemote;
-        assert_eq!(
-            action.to_string(),
-            "Save Remote as Separate Copy (active local stays unchanged)"
-        );
+        assert_eq!(action.to_string(), "远端另存一份（本机会话不变）");
 
         let action = ResolutionAction::KeepBoth;
-        assert_eq!(
-            action.to_string(),
-            "Keep Both (save remote with conflict suffix)"
-        );
+        assert_eq!(action.to_string(), "两份都保留（远端文件名加冲突后缀）");
     }
     fn test_session(path: &Path, uuid: &str) -> ConversationSession {
         ConversationSession {

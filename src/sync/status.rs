@@ -6,6 +6,7 @@ use crate::config::ConfigManager;
 use crate::filter::FilterConfig;
 use crate::path_security::validate_sync_projects_root;
 use crate::scm;
+use crate::tr;
 
 use super::discovery::{
     claude_projects_dir, count_unique_sessions, count_unique_sessions_in_roots,
@@ -22,72 +23,140 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
     let claude_dir = claude_projects_dir()?;
     let local_roots = crate::project_roots::enumerate(&claude_dir, &root_mappings)?;
 
-    println!("{}", "=== Claude Code Sync Status ===".bold().cyan());
+    println!(
+        "{}",
+        tr!(
+            "=== Claude Code 同步状态 ===",
+            "=== Claude Code Sync Status ==="
+        )
+        .bold()
+        .cyan()
+    );
     println!();
 
     // Installation info
-    println!("{}", "安装信息:".bold());
+    println!("{}", tr!("安装信息:", "Installation:").bold());
     if let Ok(exe_path) = std::env::current_exe() {
-        println!("  二进制: {}", exe_path.display().to_string().dimmed());
+        println!(
+            "{}",
+            tr!(
+                "  二进制: {}",
+                "  Binary: {}",
+                exe_path.display().to_string().dimmed()
+            )
+        );
     }
     if let Ok(config_dir) = ConfigManager::config_dir() {
-        println!("  配置目录: {}", config_dir.display().to_string().dimmed());
+        println!(
+            "{}",
+            tr!(
+                "  配置目录: {}",
+                "  Config directory: {}",
+                config_dir.display().to_string().dimmed()
+            )
+        );
     }
     println!();
 
     // Claude Code info
     println!("{}", "Claude Code:".bold());
     if let Some(parent) = claude_dir.parent() {
-        println!("  目录: {}", parent.display().to_string().dimmed());
+        println!(
+            "{}",
+            tr!(
+                "  目录: {}",
+                "  Directory: {}",
+                parent.display().to_string().dimmed()
+            )
+        );
     }
     println!();
 
     // Repository info
-    println!("{}", "同步仓库:".bold());
-    println!("  本地路径: {}", state.sync_repo_path.display());
+    println!("{}", tr!("同步仓库:", "Sync repository:").bold());
+    println!(
+        "{}",
+        tr!(
+            "  本地路径: {}",
+            "  Local path: {}",
+            state.sync_repo_path.display()
+        )
+    );
     let backend = scm::detect_backend(&state.sync_repo_path)
         .map(|b| format!("{:?}", b))
-        .unwrap_or_else(|| "Unknown".to_string());
-    println!("  后端: {}", backend);
+        .unwrap_or_else(|| tr!("未知", "Unknown"));
+    println!("{}", tr!("  后端: {}", "  Backend: {}", backend));
 
     // Show remote URL if configured
     if state.has_remote {
         if let Ok(remote_url) = repo.get_remote_url("origin") {
-            println!("  远程仓库: {}", remote_url.cyan());
+            println!(
+                "{}",
+                tr!("  远端: {}", "  Remote: {}", remote_url.cyan())
+            );
         } else {
-            println!("  远程仓库: {}", "已配置".green());
+            println!(
+                "{}",
+                tr!(
+                    "  远端: {}",
+                    "  Remote: {}",
+                    tr!("已配置", "configured").green()
+                )
+            );
         }
     } else {
-        println!("  远程仓库: {}", "未配置".yellow());
+        println!(
+            "{}",
+            tr!(
+                "  远端: {}",
+                "  Remote: {}",
+                tr!("未配置", "not configured").yellow()
+            )
+        );
     }
 
     if let Ok(branch) = repo.current_branch() {
-        println!("  分支: {}", branch.cyan());
+        println!("{}", tr!("  分支: {}", "  Branch: {}", branch.cyan()));
     }
 
     if let Ok(has_changes) = repo.has_changes() {
         println!(
-            "  未提交变更: {}",
-            if has_changes {
-                "是".yellow()
-            } else {
-                "否".green()
-            }
+            "{}",
+            tr!(
+                "  未提交变更: {}",
+                "  Uncommitted changes: {}",
+                if has_changes {
+                    tr!("是", "yes").yellow()
+                } else {
+                    tr!("否", "no").green()
+                }
+            )
         );
     }
 
     // Session counts. These are display-only, so use the streaming counter
     // instead of fully parsing every conversation file.
     println!();
-    println!("{}", "对话历史:".bold());
+    println!("{}", tr!("对话历史:", "Sessions:").bold());
     let local_session_count = count_unique_sessions_in_roots(&local_roots, &filter)?;
-    println!("  本地: {} 个会话", local_session_count.to_string().cyan());
+    println!(
+        "{}",
+        tr!(
+            "  本地: {} 个会话",
+            "  Local: {} sessions",
+            local_session_count.to_string().cyan()
+        )
+    );
     let oversized = crate::session_diagnostics::oversized_sessions_under(&claude_dir);
     if oversized > 0 {
         println!(
-            "  未同步: {} 个会话超过 {}",
-            oversized.to_string().yellow(),
-            crate::session_diagnostics::format_mb(filter.max_file_size_bytes)
+            "{}",
+            tr!(
+                "  未同步: {} 个会话超过 {}",
+                "  Not synced: {} sessions larger than {}",
+                oversized.to_string().yellow(),
+                crate::session_diagnostics::format_mb(filter.max_file_size_bytes)
+            )
         );
     }
 
@@ -97,31 +166,48 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
         let remote_session_count = count_unique_sessions(&remote_projects_dir, &filter)?;
         if super::scope::is_partial_checkout(repo.as_ref())? {
             println!(
-                "  同步仓库: {} 个会话（仅同步范围内；仓库共 {} 个项目，见 `ccs scope --show`）",
-                remote_session_count.to_string().cyan(),
-                super::scope::repo_projects(repo.as_ref(), &filter)?.len()
-            );
+                "{}", tr!(
+                    "  同步仓库: {} 个会话（仅同步范围内；仓库共 {} 个项目，见 `ccs scope --show`）",
+                    "  Sync repository: {} sessions (in scope only; {} projects in total, see `ccs scope --show`)",
+                    remote_session_count.to_string().cyan(),
+                    super::scope::repo_projects(repo.as_ref(), &filter)?.len()
+                ));
         } else {
             println!(
-                "  同步仓库: {} 个会话",
-                remote_session_count.to_string().cyan()
+                "{}",
+                tr!(
+                    "  同步仓库: {} 个会话",
+                    "  Sync repository: {} sessions",
+                    remote_session_count.to_string().cyan()
+                )
             );
         }
     }
 
     // Config sync info
     println!();
-    println!("{}", "配置同步:".bold());
+    println!("{}", tr!("配置同步:", "Config sync:").bold());
     let config_sync = &filter.config_sync;
     println!(
-        "  状态: {}",
-        if config_sync.enabled {
-            "已启用".green()
-        } else {
-            "已禁用".yellow()
-        }
+        "{}",
+        tr!(
+            "  状态: {}",
+            "  Status: {}",
+            if config_sync.enabled {
+                tr!("已启用", "enabled").green()
+            } else {
+                tr!("已禁用", "disabled").yellow()
+            }
+        )
     );
-    println!("  设备名: {}", config_sync.get_device_name().cyan());
+    println!(
+        "{}",
+        tr!(
+            "  设备名: {}",
+            "  Device name: {}",
+            config_sync.get_device_name().cyan()
+        )
+    );
 
     // Show what's being synced
     let mut sync_items = Vec::new();
@@ -138,15 +224,22 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
         sync_items.push("hooks");
     }
     if !sync_items.is_empty() {
-        println!("  同步项: {}", sync_items.join(", "));
+        println!(
+            "{}",
+            tr!("  同步项: {}", "  Synced items: {}", sync_items.join(", "))
+        );
     }
     println!(
-        "  自动应用 CLAUDE.md: {}",
-        if config_sync.auto_apply_claude_md {
-            "是".green()
-        } else {
-            "否".dimmed()
-        }
+        "{}",
+        tr!(
+            "  自动应用 CLAUDE.md: {}",
+            "  Auto-apply CLAUDE.md: {}",
+            if config_sync.auto_apply_claude_md {
+                tr!("是", "yes").green()
+            } else {
+                tr!("否", "no").dimmed()
+            }
+        )
     );
 
     // Check for configs directory
@@ -159,7 +252,14 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
                 .filter_map(|e| e.file_name().into_string().ok())
                 .collect();
             if !devices.is_empty() {
-                println!("  可用设备: {}", devices.join(", ").dimmed());
+                println!(
+                    "{}",
+                    tr!(
+                        "  可用设备: {}",
+                        "  Available devices: {}",
+                        devices.join(", ").dimmed()
+                    )
+                );
             }
         }
     }
@@ -167,7 +267,7 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
     // Show files if requested; only this detail view needs the full parse.
     if show_files {
         println!();
-        println!("{}", "本地会话文件:".bold());
+        println!("{}", tr!("本地会话文件:", "Local session files:").bold());
         let local_sessions: Vec<SessionDigest> =
             discover_local_digests(&local_roots, &filter, false)?;
         for session in local_sessions.iter().take(20) {
@@ -175,13 +275,24 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
                 .strip_prefix(&claude_dir)
                 .unwrap_or(Path::new(&session.file_path));
             println!(
-                "  {} ({} 条消息)",
-                relative.display(),
-                session.message_count
+                "{}",
+                tr!(
+                    "  {} ({} 条消息)",
+                    "  {} ({} messages)",
+                    relative.display(),
+                    session.message_count
+                )
             );
         }
         if local_sessions.len() > 20 {
-            println!("  ... 还有 {} 个", local_sessions.len() - 20);
+            println!(
+                "{}",
+                tr!(
+                    "  ... 还有 {} 个",
+                    "  ... and {} more",
+                    local_sessions.len() - 20
+                )
+            );
         }
     }
 
@@ -192,7 +303,10 @@ pub fn show_status(show_conflicts: bool, show_files: bool) -> Result<()> {
             if report.total_conflicts > 0 {
                 report.print_summary();
             } else {
-                println!("{}", "上次同步无冲突".green());
+                println!(
+                    "{}",
+                    tr!("上次同步无冲突", "No conflicts in the last sync").green()
+                );
             }
         }
     }

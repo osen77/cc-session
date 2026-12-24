@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::snapshot::Snapshot;
 use crate::history::OperationType;
+use crate::tr;
 
 /// Configuration for snapshot cleanup
 pub struct SnapshotCleanupConfig {
@@ -110,7 +111,14 @@ pub fn cleanup_old_snapshots_with_dir(
     let deleted_count = to_delete.len();
 
     if dry_run {
-        println!("Would delete {} snapshots:", deleted_count);
+        println!(
+            "{}",
+            tr!(
+                "将删除 {} 个快照:",
+                "Would delete {} snapshots:",
+                deleted_count
+            )
+        );
         for path in &to_delete {
             println!("  - {}", path.display());
         }

@@ -8,56 +8,102 @@ use colored::Colorize;
 use inquire::{Confirm, MultiSelect, Select, Text};
 
 use crate::config::ConfigManager;
-use crate::filter::FilterConfig;
+use crate::filter::{language_name, true_false, FilterConfig};
+use crate::i18n::Language;
 use crate::scm;
 use crate::sync::{MultiRepoState, RepoConfig};
+use crate::tr;
 use crate::BINARY_NAME;
 use std::collections::HashMap;
+
+/// Settings offered by the interactive menu
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    Language,
+    ExcludeOlderThan,
+    IncludePatterns,
+    ExcludePatterns,
+    ExcludeAttachments,
+    MaxFileSize,
+}
+
+impl std::fmt::Display for Setting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&match self {
+            Self::Language => tr!("界面语言", "Interface language"),
+            Self::ExcludeOlderThan => tr!("不同步超过多少天的项目", "Exclude older than (days)"),
+            Self::IncludePatterns => tr!("只同步匹配的项目", "Include patterns"),
+            Self::ExcludePatterns => tr!("不同步匹配的项目", "Exclude patterns"),
+            Self::ExcludeAttachments => tr!("不同步附件", "Exclude attachments"),
+            Self::MaxFileSize => tr!("单文件大小上限", "Max file size"),
+        })
+    }
+}
 
 /// Handle interactive configuration menu
 ///
 /// Shows all configuration options and allows user to select which ones to modify
 pub fn handle_config_interactive() -> Result<()> {
-    println!("{}", "Interactive Configuration".cyan().bold());
+    println!(
+        "{}",
+        tr!("修改设置", "Interactive Configuration").cyan().bold()
+    );
     println!("{}", "=".repeat(80).cyan());
     println!();
 
     // Load current configuration
-    let current_config = FilterConfig::load().context("Failed to load current configuration")?;
+    let current_config = FilterConfig::load()
+        .with_context(|| tr!("读取当前设置失败", "Failed to load current configuration"))?;
 
     // Display current configuration
-    println!("{}", "Current Settings:".bold());
+    println!("{}", tr!("当前设置:", "Current Settings:").bold());
     display_config_summary(&current_config);
     println!();
 
     // Define available configuration options
     let options = vec![
-        "Exclude older than (days)",
-        "Include patterns",
-        "Exclude patterns",
-        "Exclude attachments",
-        "Max file size",
+        Setting::Language,
+        Setting::ExcludeOlderThan,
+        Setting::IncludePatterns,
+        Setting::ExcludePatterns,
+        Setting::ExcludeAttachments,
+        Setting::MaxFileSize,
     ];
 
     // Let user select which settings to modify
     let selections = MultiSelect::new(
-        "Select settings to modify (Space to select, Enter to confirm):",
+        &tr!(
+            "选择要改的设置（空格选中，回车确认）:",
+            "Select settings to modify (Space to select, Enter to confirm):"
+        ),
         options,
     )
-    .with_help_message("Use arrow keys to navigate, Space to select/deselect, Enter when done")
+    .with_help_message(&tr!(
+        "方向键移动，空格选中或取消，回车完成",
+        "Use arrow keys to navigate, Space to select/deselect, Enter when done"
+    ))
     .prompt()
-    .context("Failed to get user selections")?;
+    .with_context(|| tr!("没有完成选择", "Failed to get user selections"))?;
 
     if selections.is_empty() {
         println!(
             "{}",
-            "No settings selected. Configuration unchanged.".yellow()
+            tr!(
+                "没有选择任何设置，未做修改。",
+                "No settings selected. Configuration unchanged."
+            )
+            .yellow()
         );
         return Ok(());
     }
 
     println!();
-    println!("{}", "Modifying selected settings:".cyan().bold());
+    println!(
+        "{}",
+        tr!("修改所选设置:", "Modifying selected settings:")
+            .cyan()
+            .bold()
+    );
     println!();
 
     // Process each selected setting
@@ -65,53 +111,106 @@ pub fn handle_config_interactive() -> Result<()> {
 
     for selection in selections {
         match selection {
-            "Exclude older than (days)" => {
+            Setting::Language => {
+                let languages = [Language::Zh, Language::En];
+                let current = modified_config.interface_language();
+                let chosen = Select::new(
+                    &tr!("界面语言:", "Interface language:"),
+                    languages.map(language_name).to_vec(),
+                )
+                .with_help_message(&tr!(
+                    "方向键移动，回车选择",
+                    "↑↓ to move, enter to select, type to filter"
+                ))
+                .with_starting_cursor(languages.iter().position(|l| *l == current).unwrap_or(0))
+                .raw_prompt()?;
+                modified_config.language = Some(languages[chosen.index].code().to_string());
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} 界面语言: {}",
+                        "  {} Interface language: {}",
+                        "✓".green(),
+                        chosen.value
+                    )
+                );
+            }
+
+            Setting::ExcludeOlderThan => {
                 let current = modified_config
                     .exclude_older_than_days
                     .map(|d| d.to_string())
-                    .unwrap_or_else(|| "Not set".to_string());
+                    .unwrap_or_else(|| tr!("未设置", "Not set"));
 
-                let input = Text::new("Exclude older than (days):")
-                    .with_help_message(&format!(
-                        "Current: {}. Enter a number or leave empty to unset",
-                        current
-                    ))
-                    .prompt()?;
+                let input = Text::new(&tr!(
+                    "不同步超过多少天的项目:",
+                    "Exclude older than (days):"
+                ))
+                .with_help_message(&tr!(
+                    "当前: {}。填天数，留空则不限制",
+                    "Current: {}. Enter a number or leave empty to unset",
+                    current
+                ))
+                .prompt()?;
 
                 if input.trim().is_empty() {
                     modified_config.exclude_older_than_days = None;
-                    println!("  {} Unset exclude_older_than_days", "✓".green());
+                    println!(
+                        "{}",
+                        tr!(
+                            "  {} 已取消天数限制",
+                            "  {} Unset exclude_older_than_days",
+                            "✓".green()
+                        )
+                    );
                 } else {
-                    let days: u32 = input
-                        .trim()
-                        .parse()
-                        .context("Invalid number. Must be a positive integer.")?;
+                    let days: u32 = input.trim().parse().with_context(|| {
+                        tr!(
+                            "需要填正整数",
+                            "Invalid number. Must be a positive integer."
+                        )
+                    })?;
                     modified_config.exclude_older_than_days = Some(days);
                     println!(
-                        "  {} Set exclude_older_than_days to {} days",
-                        "✓".green(),
-                        days
+                        "{}",
+                        tr!(
+                            "  {} 不同步超过 {} 天的项目",
+                            "  {} Set exclude_older_than_days to {} days",
+                            "✓".green(),
+                            days
+                        )
                     );
                 }
             }
 
-            "Include patterns" => {
+            Setting::IncludePatterns => {
                 let current = if modified_config.include_patterns.is_empty() {
-                    "None".to_string()
+                    tr!("无", "None")
                 } else {
                     modified_config.include_patterns.join(", ")
                 };
 
-                let input = Text::new("Include patterns (comma-separated):")
-                    .with_help_message(&format!(
-                        "Current: {}. Glob patterns like '*work*' or '/path/to/project'",
-                        current
-                    ))
-                    .prompt()?;
+                let input = Text::new(&tr!(
+                    "只同步匹配的项目（逗号分隔）:",
+                    "Include patterns (comma-separated):"
+                ))
+                .with_help_message(&tr!(
+                    "当前: {}。支持通配符，如 '*work*' 或 '/path/to/project'",
+                    "Current: {}. Glob patterns like '*work*' or '/path/to/project'",
+                    current
+                ))
+                .prompt()?;
 
                 if input.trim().is_empty() {
                     modified_config.include_patterns = Vec::new();
-                    println!("  {} Cleared include patterns", "✓".green());
+                    println!(
+                        "{}",
+                        tr!(
+                            "  {} 已清空，同步全部项目",
+                            "  {} Cleared include patterns",
+                            "✓".green()
+                        )
+                    );
                 } else {
                     modified_config.include_patterns = input
                         .split(',')
@@ -119,30 +218,45 @@ pub fn handle_config_interactive() -> Result<()> {
                         .filter(|s| !s.is_empty())
                         .collect();
                     println!(
-                        "  {} Set include patterns: {:?}",
-                        "✓".green(),
-                        modified_config.include_patterns
+                        "{}",
+                        tr!(
+                            "  {} 只同步匹配的项目: {:?}",
+                            "  {} Set include patterns: {:?}",
+                            "✓".green(),
+                            modified_config.include_patterns
+                        )
                     );
                 }
             }
 
-            "Exclude patterns" => {
+            Setting::ExcludePatterns => {
                 let current = if modified_config.exclude_patterns.is_empty() {
-                    "None".to_string()
+                    tr!("无", "None")
                 } else {
                     modified_config.exclude_patterns.join(", ")
                 };
 
-                let input = Text::new("Exclude patterns (comma-separated):")
-                    .with_help_message(&format!(
-                        "Current: {}. Glob patterns like '*test*' or '/tmp/*'",
-                        current
-                    ))
-                    .prompt()?;
+                let input = Text::new(&tr!(
+                    "不同步匹配的项目（逗号分隔）:",
+                    "Exclude patterns (comma-separated):"
+                ))
+                .with_help_message(&tr!(
+                    "当前: {}。支持通配符，如 '*test*' 或 '/tmp/*'",
+                    "Current: {}. Glob patterns like '*test*' or '/tmp/*'",
+                    current
+                ))
+                .prompt()?;
 
                 if input.trim().is_empty() {
                     modified_config.exclude_patterns = Vec::new();
-                    println!("  {} Cleared exclude patterns", "✓".green());
+                    println!(
+                        "{}",
+                        tr!(
+                            "  {} 已清空，不排除任何项目",
+                            "  {} Cleared exclude patterns",
+                            "✓".green()
+                        )
+                    );
                 } else {
                     modified_config.exclude_patterns = input
                         .split(',')
@@ -150,66 +264,103 @@ pub fn handle_config_interactive() -> Result<()> {
                         .filter(|s| !s.is_empty())
                         .collect();
                     println!(
-                        "  {} Set exclude patterns: {:?}",
-                        "✓".green(),
-                        modified_config.exclude_patterns
+                        "{}",
+                        tr!(
+                            "  {} 不同步匹配的项目: {:?}",
+                            "  {} Set exclude patterns: {:?}",
+                            "✓".green(),
+                            modified_config.exclude_patterns
+                        )
                     );
                 }
             }
 
-            "Exclude attachments" => {
+            Setting::ExcludeAttachments => {
                 let current = modified_config.exclude_attachments;
 
-                let exclude = Confirm::new("Exclude attachments (images, PDFs, etc.)?")
-                    .with_default(current)
-                    .with_help_message(&format!(
-                        "Current: {}. If yes, only .jsonl files will be synced",
-                        current
+                let exclude = Confirm::new(&tr!(
+                    "不同步附件（图片、PDF 等）?",
+                    "Exclude attachments (images, PDFs, etc.)?"
+                ))
+                .with_default(current)
+                .with_help_message(&tr!(
+                    "当前: {}。选是则只同步 .jsonl 文件",
+                    "Current: {}. If yes, only .jsonl files will be synced",
+                    true_false(current)
+                ))
+                .prompt()?;
+
+                modified_config.exclude_attachments = exclude;
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} 不同步附件: {}",
+                        "  {} Set exclude_attachments to {}",
+                        "✓".green(),
+                        true_false(exclude)
+                    )
+                );
+            }
+
+            Setting::MaxFileSize => {
+                let current_mb = modified_config.max_file_size_bytes as f64 / (1024.0 * 1024.0);
+
+                let input = Text::new(&tr!("单文件大小上限（MB）:", "Max file size (MB):"))
+                    .with_default(&format!("{:.1}", current_mb))
+                    .with_help_message(&tr!(
+                        "超过上限的文件不同步（如 10 表示 10 MB）",
+                        "Maximum size for individual files (e.g., 10 for 10MB)"
                     ))
                     .prompt()?;
 
-                modified_config.exclude_attachments = exclude;
-                println!("  {} Set exclude_attachments to {}", "✓".green(), exclude);
-            }
-
-            "Max file size" => {
-                let current_mb = modified_config.max_file_size_bytes as f64 / (1024.0 * 1024.0);
-
-                let input = Text::new("Max file size (MB):")
-                    .with_default(&format!("{:.1}", current_mb))
-                    .with_help_message("Maximum size for individual files (e.g., 10 for 10MB)")
-                    .prompt()?;
-
-                let size_mb: f64 = input
-                    .trim()
-                    .parse()
-                    .context("Invalid number. Must be a positive number.")?;
+                let size_mb: f64 = input.trim().parse().with_context(|| {
+                    tr!("需要填正数", "Invalid number. Must be a positive number.")
+                })?;
 
                 modified_config.max_file_size_bytes = (size_mb * 1024.0 * 1024.0) as u64;
-                println!("  {} Set max_file_size to {:.1} MB", "✓".green(), size_mb);
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} 单文件大小上限: {:.1} MB",
+                        "  {} Set max_file_size to {:.1} MB",
+                        "✓".green(),
+                        size_mb
+                    )
+                );
             }
-
-            _ => {}
         }
         println!();
     }
 
     // Show final configuration and confirm
-    println!("{}", "New Configuration:".cyan().bold());
+    println!(
+        "{}",
+        tr!("修改后的设置:", "New Configuration:").cyan().bold()
+    );
     display_config_summary(&modified_config);
     println!();
 
-    let confirm = Confirm::new("Save this configuration?")
+    let confirm = Confirm::new(&tr!("保存这些设置?", "Save this configuration?"))
         .with_default(true)
         .prompt()?;
 
     if confirm {
         modified_config
             .save()
-            .context("Failed to save configuration")?;
-        println!("\n{} Configuration saved successfully!", "✓".green().bold());
+            .with_context(|| tr!("保存设置失败", "Failed to save configuration"))?;
+        if modified_config.language != current_config.language {
+            crate::i18n::set(modified_config.interface_language());
+        }
+        println!(
+            "{}",
+            tr!(
+                "\n{} 设置已保存",
+                "\n{} Configuration saved successfully!",
+                "✓".green().bold()
+            )
+        );
     } else {
-        println!("\n{}", "Configuration not saved.".yellow());
+        println!("\n{}", tr!("未保存。", "Configuration not saved.").yellow());
     }
 
     Ok(())
@@ -219,80 +370,127 @@ pub fn handle_config_interactive() -> Result<()> {
 ///
 /// Steps through each configuration option one by one
 pub fn handle_config_wizard() -> Result<()> {
-    println!("{}", "Configuration Wizard".cyan().bold());
+    println!("{}", tr!("设置向导", "Configuration Wizard").cyan().bold());
     println!("{}", "=".repeat(80).cyan());
     println!();
     println!(
         "{}",
-        "This wizard will walk you through all configuration options.".dimmed()
+        tr!(
+            "逐项过一遍全部设置。",
+            "This wizard will walk you through all configuration options."
+        )
+        .dimmed()
     );
     println!(
         "{}",
-        "Press Enter to keep current value or enter a new value.".dimmed()
+        tr!(
+            "直接回车保留当前值，或输入新值。",
+            "Press Enter to keep current value or enter a new value."
+        )
+        .dimmed()
     );
     println!();
 
     // Load current configuration
-    let current_config = FilterConfig::load().context("Failed to load current configuration")?;
+    let current_config = FilterConfig::load()
+        .with_context(|| tr!("读取当前设置失败", "Failed to load current configuration"))?;
     let mut modified_config = current_config.clone();
 
     // 1. Exclude older than
-    println!("{}", "1. Age Filter".bold().cyan());
+    println!("{}", tr!("1. 时间限制", "1. Age Filter").bold().cyan());
     let current_age = modified_config
         .exclude_older_than_days
         .map(|d| d.to_string())
-        .unwrap_or_else(|| "Not set".to_string());
-    println!("   Current: {}", current_age.yellow());
+        .unwrap_or_else(|| tr!("未设置", "Not set"));
+    println!(
+        "{}",
+        tr!("   当前: {}", "   Current: {}", current_age.yellow())
+    );
 
-    let exclude_old =
-        Confirm::new("Do you want to exclude projects older than a certain number of days?")
-            .with_default(modified_config.exclude_older_than_days.is_some())
-            .prompt()?;
+    let exclude_old = Confirm::new(&tr!(
+        "是否不同步较旧的项目?",
+        "Do you want to exclude projects older than a certain number of days?"
+    ))
+    .with_default(modified_config.exclude_older_than_days.is_some())
+    .prompt()?;
 
     if exclude_old {
         let default_days = modified_config
             .exclude_older_than_days
             .unwrap_or(30)
             .to_string();
-        let input = Text::new("How many days?")
+        let input = Text::new(&tr!("超过多少天?", "How many days?"))
             .with_default(&default_days)
             .prompt()?;
 
-        let days: u32 = input
-            .trim()
-            .parse()
-            .context("Invalid number. Must be a positive integer.")?;
+        let days: u32 = input.trim().parse().with_context(|| {
+            tr!(
+                "需要填正整数",
+                "Invalid number. Must be a positive integer."
+            )
+        })?;
         modified_config.exclude_older_than_days = Some(days);
         println!(
-            "  {} Will exclude projects older than {} days\n",
-            "✓".green(),
-            days
+            "{}",
+            tr!(
+                "  {} 不同步超过 {} 天的项目\n",
+                "  {} Will exclude projects older than {} days\n",
+                "✓".green(),
+                days
+            )
         );
     } else {
         modified_config.exclude_older_than_days = None;
-        println!("  {} Age filter disabled\n", "✓".green());
+        println!(
+            "{}",
+            tr!(
+                "  {} 不限制时间\n",
+                "  {} Age filter disabled\n",
+                "✓".green()
+            )
+        );
     }
 
     // 2. Include patterns
-    println!("{}", "2. Include Patterns".bold().cyan());
+    println!(
+        "{}",
+        tr!("2. 只同步哪些项目", "2. Include Patterns")
+            .bold()
+            .cyan()
+    );
     let current_include = if modified_config.include_patterns.is_empty() {
-        "None (all projects included)".to_string()
+        tr!("无（同步全部项目）", "None (all projects included)")
     } else {
         modified_config.include_patterns.join(", ")
     };
-    println!("   Current: {}", current_include.yellow());
+    println!(
+        "{}",
+        tr!("   当前: {}", "   Current: {}", current_include.yellow())
+    );
 
-    let use_include = Confirm::new("Do you want to limit sync to specific project patterns?")
-        .with_default(!modified_config.include_patterns.is_empty())
-        .with_help_message("Example: *work*, /home/user/important/*")
-        .prompt()?;
+    let use_include = Confirm::new(&tr!(
+        "是否只同步匹配的项目?",
+        "Do you want to limit sync to specific project patterns?"
+    ))
+    .with_default(!modified_config.include_patterns.is_empty())
+    .with_help_message(&tr!(
+        "例如: *work*, /home/user/important/*",
+        "Example: *work*, /home/user/important/*"
+    ))
+    .prompt()?;
 
     if use_include {
         let default = modified_config.include_patterns.join(", ");
-        let input = Text::new("Enter include patterns (comma-separated):")
-            .with_default(&default)
-            .with_help_message("Glob patterns like '*work*' or '/specific/path'")
-            .prompt()?;
+        let input = Text::new(&tr!(
+            "要同步的项目（逗号分隔）:",
+            "Enter include patterns (comma-separated):"
+        ))
+        .with_default(&default)
+        .with_help_message(&tr!(
+            "支持通配符，如 '*work*' 或 '/specific/path'",
+            "Glob patterns like '*work*' or '/specific/path'"
+        ))
+        .prompt()?;
 
         modified_config.include_patterns = input
             .split(',')
@@ -300,35 +498,66 @@ pub fn handle_config_wizard() -> Result<()> {
             .filter(|s| !s.is_empty())
             .collect();
         println!(
-            "  {} Include patterns set: {:?}\n",
-            "✓".green(),
-            modified_config.include_patterns
+            "{}",
+            tr!(
+                "  {} 只同步匹配的项目: {:?}\n",
+                "  {} Include patterns set: {:?}\n",
+                "✓".green(),
+                modified_config.include_patterns
+            )
         );
     } else {
         modified_config.include_patterns = Vec::new();
-        println!("  {} All projects will be included\n", "✓".green());
+        println!(
+            "{}",
+            tr!(
+                "  {} 同步全部项目\n",
+                "  {} All projects will be included\n",
+                "✓".green()
+            )
+        );
     }
 
     // 3. Exclude patterns
-    println!("{}", "3. Exclude Patterns".bold().cyan());
+    println!(
+        "{}",
+        tr!("3. 不同步哪些项目", "3. Exclude Patterns")
+            .bold()
+            .cyan()
+    );
     let current_exclude = if modified_config.exclude_patterns.is_empty() {
-        "None".to_string()
+        tr!("无", "None")
     } else {
         modified_config.exclude_patterns.join(", ")
     };
-    println!("   Current: {}", current_exclude.yellow());
+    println!(
+        "{}",
+        tr!("   当前: {}", "   Current: {}", current_exclude.yellow())
+    );
 
-    let use_exclude = Confirm::new("Do you want to exclude specific project patterns?")
-        .with_default(!modified_config.exclude_patterns.is_empty())
-        .with_help_message("Example: *test*, *tmp*, /temp/*")
-        .prompt()?;
+    let use_exclude = Confirm::new(&tr!(
+        "是否排除匹配的项目?",
+        "Do you want to exclude specific project patterns?"
+    ))
+    .with_default(!modified_config.exclude_patterns.is_empty())
+    .with_help_message(&tr!(
+        "例如: *test*, *tmp*, /temp/*",
+        "Example: *test*, *tmp*, /temp/*"
+    ))
+    .prompt()?;
 
     if use_exclude {
         let default = modified_config.exclude_patterns.join(", ");
-        let input = Text::new("Enter exclude patterns (comma-separated):")
-            .with_default(&default)
-            .with_help_message("Glob patterns like '*test*' or '/tmp/*'")
-            .prompt()?;
+        let input = Text::new(&tr!(
+            "要排除的项目（逗号分隔）:",
+            "Enter exclude patterns (comma-separated):"
+        ))
+        .with_default(&default)
+        .with_help_message(&tr!(
+            "支持通配符，如 '*test*' 或 '/tmp/*'",
+            "Glob patterns like '*test*' or '/tmp/*'"
+        ))
+        .prompt()?;
 
         modified_config.exclude_patterns = input
             .split(',')
@@ -336,85 +565,144 @@ pub fn handle_config_wizard() -> Result<()> {
             .filter(|s| !s.is_empty())
             .collect();
         println!(
-            "  {} Exclude patterns set: {:?}\n",
-            "✓".green(),
-            modified_config.exclude_patterns
+            "{}",
+            tr!(
+                "  {} 不同步匹配的项目: {:?}\n",
+                "  {} Exclude patterns set: {:?}\n",
+                "✓".green(),
+                modified_config.exclude_patterns
+            )
         );
     } else {
         modified_config.exclude_patterns = Vec::new();
-        println!("  {} No exclusion patterns\n", "✓".green());
+        println!(
+            "{}",
+            tr!(
+                "  {} 不排除任何项目\n",
+                "  {} No exclusion patterns\n",
+                "✓".green()
+            )
+        );
     }
 
     // 4. Exclude attachments
-    println!("{}", "4. File Type Filter".bold().cyan());
     println!(
-        "   Current: {}",
-        if modified_config.exclude_attachments {
-            "Exclude attachments".yellow()
-        } else {
-            "Include all files".yellow()
-        }
+        "{}",
+        tr!("4. 文件类型", "4. File Type Filter").bold().cyan()
+    );
+    println!(
+        "{}",
+        tr!(
+            "   当前: {}",
+            "   Current: {}",
+            if modified_config.exclude_attachments {
+                tr!("不同步附件", "Exclude attachments").yellow()
+            } else {
+                tr!("同步全部文件", "Include all files").yellow()
+            }
+        )
     );
 
-    let exclude_attachments = Confirm::new("Exclude attachments (images, PDFs, etc.)?")
-        .with_default(modified_config.exclude_attachments)
-        .with_help_message("If yes, only .jsonl conversation files will be synced")
-        .prompt()?;
+    let exclude_attachments = Confirm::new(&tr!(
+        "不同步附件（图片、PDF 等）?",
+        "Exclude attachments (images, PDFs, etc.)?"
+    ))
+    .with_default(modified_config.exclude_attachments)
+    .with_help_message(&tr!(
+        "选是则只同步 .jsonl 会话文件",
+        "If yes, only .jsonl conversation files will be synced"
+    ))
+    .prompt()?;
 
     modified_config.exclude_attachments = exclude_attachments;
     println!(
-        "  {} Attachments will be {}\n",
-        "✓".green(),
-        if exclude_attachments {
-            "excluded"
-        } else {
-            "included"
-        }
+        "{}",
+        tr!(
+            "  {} 附件: {}\n",
+            "  {} Attachments will be {}\n",
+            "✓".green(),
+            if exclude_attachments {
+                tr!("不同步", "excluded")
+            } else {
+                tr!("同步", "included")
+            }
+        )
     );
 
     // 5. Max file size
-    println!("{}", "5. File Size Limit".bold().cyan());
+    println!("{}", tr!("5. 文件大小", "5. File Size Limit").bold().cyan());
     let current_mb = modified_config.max_file_size_bytes as f64 / (1024.0 * 1024.0);
-    println!("   Current: {:.1} MB", current_mb);
+    println!(
+        "{}",
+        tr!("   当前: {:.1} MB", "   Current: {:.1} MB", current_mb)
+    );
 
-    let change_size = Confirm::new("Do you want to change the maximum file size limit?")
-        .with_default(false)
-        .prompt()?;
+    let change_size = Confirm::new(&tr!(
+        "是否修改单文件大小上限?",
+        "Do you want to change the maximum file size limit?"
+    ))
+    .with_default(false)
+    .prompt()?;
 
     if change_size {
-        let input = Text::new("Max file size (MB):")
+        let input = Text::new(&tr!("单文件大小上限（MB）:", "Max file size (MB):"))
             .with_default(&format!("{:.1}", current_mb))
             .prompt()?;
 
         let size_mb: f64 = input
             .trim()
             .parse()
-            .context("Invalid number. Must be a positive number.")?;
+            .with_context(|| tr!("需要填正数", "Invalid number. Must be a positive number."))?;
 
         modified_config.max_file_size_bytes = (size_mb * 1024.0 * 1024.0) as u64;
-        println!("  {} Max file size set to {:.1} MB\n", "✓".green(), size_mb);
+        println!(
+            "{}",
+            tr!(
+                "  {} 单文件大小上限: {:.1} MB\n",
+                "  {} Max file size set to {:.1} MB\n",
+                "✓".green(),
+                size_mb
+            )
+        );
     } else {
-        println!("  {} Keeping current max file size\n", "✓".green());
+        println!(
+            "{}",
+            tr!(
+                "  {} 保留当前上限\n",
+                "  {} Keeping current max file size\n",
+                "✓".green()
+            )
+        );
     }
 
     // Summary and confirmation
     println!("{}", "=".repeat(80).cyan());
-    println!("{}", "Configuration Summary:".bold().cyan());
+    println!(
+        "{}",
+        tr!("设置摘要:", "Configuration Summary:").bold().cyan()
+    );
     println!("{}", "=".repeat(80).cyan());
     display_config_summary(&modified_config);
     println!();
 
-    let confirm = Confirm::new("Save this configuration?")
+    let confirm = Confirm::new(&tr!("保存这些设置?", "Save this configuration?"))
         .with_default(true)
         .prompt()?;
 
     if confirm {
         modified_config
             .save()
-            .context("Failed to save configuration")?;
-        println!("\n{} Configuration saved successfully!", "✓".green().bold());
+            .with_context(|| tr!("保存设置失败", "Failed to save configuration"))?;
+        println!(
+            "{}",
+            tr!(
+                "\n{} 设置已保存",
+                "\n{} Configuration saved successfully!",
+                "✓".green().bold()
+            )
+        );
     } else {
-        println!("\n{}", "Configuration not saved.".yellow());
+        println!("\n{}", tr!("未保存。", "Configuration not saved.").yellow());
     }
 
     Ok(())
@@ -424,18 +712,26 @@ pub fn handle_config_wizard() -> Result<()> {
 fn display_config_summary(config: &FilterConfig) {
     println!(
         "  {} {}",
-        "Exclude older than:".cyan(),
-        config
-            .exclude_older_than_days
-            .map(|d| format!("{} days", d))
-            .unwrap_or_else(|| "Not set".dimmed().to_string())
+        tr!("界面语言:", "Interface language:").cyan(),
+        language_name(config.interface_language())
     );
 
     println!(
         "  {} {}",
-        "Include patterns:".cyan(),
+        tr!("不同步超过:", "Exclude older than:").cyan(),
+        config
+            .exclude_older_than_days
+            .map(|d| tr!("{} 天", "{} days", d))
+            .unwrap_or_else(|| tr!("未设置", "Not set").dimmed().to_string())
+    );
+
+    println!(
+        "  {} {}",
+        tr!("只同步匹配的项目:", "Include patterns:").cyan(),
         if config.include_patterns.is_empty() {
-            "None (all included)".dimmed().to_string()
+            tr!("无（同步全部）", "None (all included)")
+                .dimmed()
+                .to_string()
         } else {
             config.include_patterns.join(", ")
         }
@@ -443,9 +739,9 @@ fn display_config_summary(config: &FilterConfig) {
 
     println!(
         "  {} {}",
-        "Exclude patterns:".cyan(),
+        tr!("不同步匹配的项目:", "Exclude patterns:").cyan(),
         if config.exclude_patterns.is_empty() {
-            "None".dimmed().to_string()
+            tr!("无", "None").dimmed().to_string()
         } else {
             config.exclude_patterns.join(", ")
         }
@@ -453,17 +749,21 @@ fn display_config_summary(config: &FilterConfig) {
 
     println!(
         "  {} {:.1} MB",
-        "Max file size:".cyan(),
+        tr!("单文件大小上限:", "Max file size:").cyan(),
         config.max_file_size_bytes as f64 / (1024.0 * 1024.0)
     );
 
     println!(
         "  {} {}",
-        "Exclude attachments:".cyan(),
+        tr!("不同步附件:", "Exclude attachments:").cyan(),
         if config.exclude_attachments {
-            "Yes (only .jsonl files)".green().to_string()
+            tr!("是（只同步 .jsonl 文件）", "Yes (only .jsonl files)")
+                .green()
+                .to_string()
         } else {
-            "No (all files)".yellow().to_string()
+            tr!("否（同步全部文件）", "No (all files)")
+                .yellow()
+                .to_string()
         }
     );
 }
@@ -498,14 +798,21 @@ fn try_recover_existing_repo() -> Result<Option<MultiRepoState>> {
     };
 
     println!(
-        "{} Found existing repo at: {}",
-        "!".yellow(),
-        default_repo.display()
+        "{}",
+        tr!(
+            "{} 发现已有仓库: {}",
+            "{} Found existing repo at: {}",
+            "!".yellow(),
+            default_repo.display()
+        )
     );
     if let Some(ref url) = remote_url {
-        println!("  Remote: {}", url.cyan());
+        println!("{}", tr!("  远端: {}", "  Remote: {}", url.cyan()));
     }
-    println!("  Recovering configuration...");
+    println!(
+        "{}",
+        tr!("  正在恢复设置...", "  Recovering configuration...")
+    );
     println!();
 
     // Create the recovered state
@@ -538,7 +845,10 @@ fn try_recover_existing_repo() -> Result<Option<MultiRepoState>> {
 /// Shows when `ccs config` is run with no arguments.
 /// Displays all configured repositories and allows switching between them.
 pub fn handle_repo_selector() -> Result<()> {
-    println!("{}", "Repository Configuration".cyan().bold());
+    println!(
+        "{}",
+        tr!("同步仓库", "Repository Configuration").cyan().bold()
+    );
     println!("{}", "=".repeat(60).cyan());
     println!();
 
@@ -546,24 +856,32 @@ pub fn handle_repo_selector() -> Result<()> {
     let mut state = match MultiRepoState::load() {
         Ok(s) => s,
         Err(e) => {
-            let err_msg = e.to_string();
-            if err_msg.contains("not initialized")
-                || err_msg.contains(&format!("Run '{} init'", BINARY_NAME))
-            {
+            if e.is::<crate::sync::NotInitialized>() {
                 // Check if there's an existing repo in the default location that we can recover
                 if let Some(recovered) = try_recover_existing_repo()? {
                     println!(
                         "{}",
-                        "Found existing repository - recovered configuration!".green()
+                        tr!(
+                            "已从现有仓库恢复设置",
+                            "Found existing repository - recovered configuration!"
+                        )
+                        .green()
                     );
                     println!();
                     recovered
                 } else {
-                    println!("{}", "No repositories configured.".yellow());
+                    println!(
+                        "{}",
+                        tr!("还没有设置同步仓库。", "No repositories configured.").yellow()
+                    );
                     println!();
                     println!(
-                        "Run '{}' to set up your first repository.",
-                        format!("{} init", BINARY_NAME).cyan()
+                        "{}",
+                        tr!(
+                            "运行 '{}' 设置第一个仓库。",
+                            "Run '{}' to set up your first repository.",
+                            format!("{} init", BINARY_NAME).cyan()
+                        )
                     );
                     return Ok(());
                 }
@@ -574,11 +892,18 @@ pub fn handle_repo_selector() -> Result<()> {
     };
 
     if state.repos.is_empty() {
-        println!("{}", "No repositories configured.".yellow());
+        println!(
+            "{}",
+            tr!("还没有设置同步仓库。", "No repositories configured.").yellow()
+        );
         println!();
         println!(
-            "Run '{}' to set up your first repository.",
-            format!("{} init", BINARY_NAME).cyan()
+            "{}",
+            tr!(
+                "运行 '{}' 设置第一个仓库。",
+                "Run '{}' to set up your first repository.",
+                format!("{} init", BINARY_NAME).cyan()
+            )
         );
         return Ok(());
     }
@@ -601,7 +926,7 @@ pub fn handle_repo_selector() -> Result<()> {
         .iter()
         .map(|repo| {
             let active_marker = if repo.name == state.active_repo {
-                format!(" {}", "[ACTIVE]".green().bold())
+                format!(" {}", tr!("[当前]", "[ACTIVE]").green().bold())
             } else {
                 String::new()
             };
@@ -620,38 +945,51 @@ pub fn handle_repo_selector() -> Result<()> {
         })
         .collect();
 
+    let repo_names: Vec<String> = repo_entries.iter().map(|repo| repo.name.clone()).collect();
+
     // Add separator and management options
-    options.push(format!("{}", "─── Actions ───".dimmed()));
-    options.push("Configure filters (current repo)".to_string());
-    options.push("Exit".to_string());
+    options.push(format!(
+        "{}",
+        tr!("─── 操作 ───", "─── Actions ───").dimmed()
+    ));
+    let configure_index = options.len();
+    options.push(tr!(
+        "修改设置（当前仓库）",
+        "Configure filters (current repo)"
+    ));
+    options.push(tr!("退出", "Exit"));
 
-    let selection = Select::new("Select a repository to make active:", options.clone())
-        .with_help_message("Use arrow keys to navigate, Enter to select")
-        .prompt()
-        .context("Failed to get user selection")?;
+    let selection = Select::new(
+        &tr!("选择要使用的仓库:", "Select a repository to make active:"),
+        options,
+    )
+    .with_help_message(&tr!(
+        "方向键移动，回车选择",
+        "Use arrow keys to navigate, Enter to select"
+    ))
+    .raw_prompt()
+    .with_context(|| tr!("没有完成选择", "Failed to get user selection"))?;
 
-    // Handle selection
-    if selection.contains("─── Actions ───") || selection == "Exit" {
-        return Ok(());
-    }
-
-    if selection == "Configure filters (current repo)" {
+    if selection.index == configure_index {
         return handle_config_interactive();
     }
 
-    // Extract repo name from selection (first word before space or marker)
-    let repo_name = selection
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("Invalid selection"))?;
+    // The separator and "Exit" have no repository behind them
+    let Some(repo_name) = repo_names.get(selection.index).map(String::as_str) else {
+        return Ok(());
+    };
 
     // Check if this repo is already active
     if repo_name == state.active_repo {
         println!();
         println!(
-            "{} '{}' is already the active repository.",
-            "ℹ".blue(),
-            repo_name.cyan()
+            "{}",
+            tr!(
+                "{} 当前已在使用仓库 '{}'。",
+                "{} '{}' is already the active repository.",
+                "ℹ".blue(),
+                repo_name.cyan()
+            )
         );
         return Ok(());
     }
@@ -663,25 +1001,50 @@ pub fn handle_repo_selector() -> Result<()> {
 
         println!();
         println!(
-            "{} Switched to repository '{}'",
-            "✓".green().bold(),
-            repo_name.cyan()
+            "{}",
+            tr!(
+                "{} 已切换到仓库 '{}'",
+                "{} Switched to repository '{}'",
+                "✓".green().bold(),
+                repo_name.cyan()
+            )
         );
 
         // Show repo details
         if let Some(repo) = state.repos.get(repo_name) {
-            println!("  Path: {}", repo.sync_repo_path.display());
+            println!(
+                "{}",
+                tr!("  路径: {}", "  Path: {}", repo.sync_repo_path.display())
+            );
             if let Some(ref url) = repo.remote_url {
-                println!("  Remote: {}", url);
+                println!("{}", tr!("  远端: {}", "  Remote: {}", url));
             }
             if repo.has_remote {
-                println!("  Has remote: {}", "Yes".green());
+                println!(
+                    "{}",
+                    tr!(
+                        "  已设置远端: {}",
+                        "  Has remote: {}",
+                        tr!("是", "Yes").green()
+                    )
+                );
             } else {
-                println!("  Has remote: {}", "No (local only)".yellow());
+                println!(
+                    "{}",
+                    tr!(
+                        "  已设置远端: {}",
+                        "  Has remote: {}",
+                        tr!("否（仅本机）", "No (local only)").yellow()
+                    )
+                );
             }
         }
     } else {
-        return Err(anyhow::anyhow!("Repository '{}' not found", repo_name));
+        return Err(anyhow::anyhow!(tr!(
+            "没有找到仓库 '{}'",
+            "Repository '{}' not found",
+            repo_name
+        )));
     }
 
     Ok(())

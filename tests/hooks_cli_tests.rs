@@ -362,7 +362,7 @@ fn new_project_check_opt_out_installs_two_hooks_and_checks_cleanly() {
     let shown = fixture.run(&["hooks", "show"], b"");
     assert_success(&shown, "hooks show with new-project opt-out");
     assert!(String::from_utf8_lossy(&shown.stdout)
-        .contains("UserPromptSubmit (New project detection): disabled via config"));
+        .contains("UserPromptSubmit（检测新项目）: 已在设置中停用"));
 }
 
 #[test]
@@ -703,7 +703,7 @@ fn runtime_disabled_hooks_do_not_sync_or_touch_hook_state() {
     }
     let status = fixture.run(&["hooks", "status"], b"");
     assert_success(&status, "status");
-    assert!(String::from_utf8_lossy(&status.stdout).contains("disabled"));
+    assert!(String::from_utf8_lossy(&status.stdout).contains("hooks 已暂停"));
     assert_eq!(fixture.read_settings(), settings);
     assert_success(
         &fixture.run(&["hooks", "check", "--quiet"], b""),
@@ -720,5 +720,5 @@ fn runtime_disabled_hooks_do_not_sync_or_touch_hook_state() {
     }
     assert_success(&fixture.run(&["hooks", "enable"], b""), "enable hooks");
     let status = fixture.run(&["hooks", "status"], b"");
-    assert!(String::from_utf8_lossy(&status.stdout).contains("enabled"));
+    assert!(String::from_utf8_lossy(&status.stdout).contains("hooks 已启用"));
 }

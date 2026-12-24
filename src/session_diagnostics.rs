@@ -1,3 +1,4 @@
+use crate::tr;
 use anyhow::Error as AnyhowError;
 use regex::Regex;
 use serde::{ser::SerializeStruct, Serialize, Serializer};
@@ -256,9 +257,13 @@ impl ScanDiagnostics {
     }
 
     pub fn summary_line(&self) -> String {
-        format!(
+        tr!(
+            "会话扫描不完整：{} 个文件损坏，{} 处读写错误，{} 处缓存错误。诊断 ID：{}",
             "Session scan incomplete: {} malformed, {} I/O, {} cache error. Diagnostic ID: {}",
-            self.malformed_files, self.io_errors, self.cache_errors, self.diagnostic_id
+            self.malformed_files,
+            self.io_errors,
+            self.cache_errors,
+            self.diagnostic_id
         )
     }
 }
@@ -487,8 +492,9 @@ impl SkipTally {
 
     fn oversized_summary(&self) -> Option<String> {
         (!self.oversized.is_empty()).then(|| {
-            format!(
+            tr!(
                 "跳过 {} 个超过 {} 的文件，共 {}；可用 `ccs config --max-file-size-mb <N>` 调整上限",
+                "Skipped {} files larger than {}, {} in total; change the limit with `ccs config --max-file-size-mb <N>`",
                 self.oversized.len(),
                 format_mb(self.oversized_limit),
                 format_mb(self.oversized.values().sum())
@@ -498,8 +504,9 @@ impl SkipTally {
 
     fn recycled_summary(&self) -> Option<String> {
         (!self.recycled.is_empty()).then(|| {
-            format!(
+            tr!(
                 "查询时跳过 {} 个无法读取的回收会话，共 {}",
+                "Skipped {} unreadable recycled sessions, {} in total",
                 self.recycled.len(),
                 format_mb(self.recycled.values().sum())
             )
@@ -875,7 +882,7 @@ mod tests {
         diagnostics.cache_errors = 1;
         assert_eq!(
             diagnostics.summary_line(),
-            "Session scan incomplete: 2 malformed, 3 I/O, 1 cache error. Diagnostic ID: I-TEST0002"
+            "会话扫描不完整：2 个文件损坏，3 处读写错误，1 处缓存错误。诊断 ID：I-TEST0002"
         );
     }
 

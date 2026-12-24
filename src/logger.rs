@@ -1,3 +1,4 @@
+use crate::tr;
 use anyhow::{anyhow, Context, Result};
 use chrono::{SecondsFormat, Utc};
 use log::{LevelFilter, Log, Metadata, Record};
@@ -637,10 +638,16 @@ impl SinkHealth {
             .is_ok()
         {
             let message = match sink {
-                "console" => "WARNING: console logging sink failed; continuing safely",
-                _ => "WARNING: file logging sink failed; continuing with stderr logs",
+                "console" => tr!(
+                    "警告: 终端日志输出失败，命令继续执行",
+                    "WARNING: console logging sink failed; continuing safely"
+                ),
+                _ => tr!(
+                    "警告: 日志文件写入失败，改为输出到终端",
+                    "WARNING: file logging sink failed; continuing with stderr logs"
+                ),
             };
-            write_safe_stderr(message);
+            write_safe_stderr(&message);
         }
     }
 
@@ -918,8 +925,11 @@ fn write_safe_stderr(message: &str) {
     let _ = stderr.flush();
 }
 
-fn file_sink_warning() -> &'static str {
-    "WARNING: file logging unavailable; continuing with stderr logs"
+fn file_sink_warning() -> String {
+    tr!(
+        "警告: 无法写日志文件，改为输出到终端",
+        "WARNING: file logging unavailable; continuing with stderr logs"
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -1122,7 +1132,10 @@ fn build_logger_with_file_sink(
             Ok(_) => (Some(FileSink::Path(options.log_path.clone())), None),
             Err(_) => (
                 None,
-                Some("file logging unavailable; continuing with stderr logs".to_string()),
+                Some(tr!(
+                    "无法写日志文件，改为输出到终端",
+                    "file logging unavailable; continuing with stderr logs"
+                )),
             ),
         }
     } else {
@@ -1186,7 +1199,7 @@ pub fn init_logger() -> Result<()> {
     let rust_log = std::env::var("RUST_LOG").ok();
     let status = init_logger_with_options(LoggerOptions::new(false, None, rust_log.as_deref())?)?;
     if status.warning.is_some() {
-        write_safe_stderr(file_sink_warning());
+        write_safe_stderr(&file_sink_warning());
     }
     Ok(())
 }
@@ -1745,7 +1758,7 @@ mod tests {
         let (logger, warning) = build_logger(&options)?;
         assert!(logger.file.is_none());
         let warning = warning.expect("fallback warning");
-        assert!(warning.contains("file logging unavailable"));
+        assert!(warning.contains("无法写日志文件"));
         assert!(!warning.contains(path.to_string_lossy().as_ref()));
         assert!(!warning.contains("Is a directory"));
         Ok(())
@@ -2037,9 +2050,6 @@ mod tests {
 
     #[test]
     fn legacy_warning_text_is_fixed_and_safe() {
-        assert_eq!(
-            file_sink_warning(),
-            "WARNING: file logging unavailable; continuing with stderr logs"
-        );
+        assert_eq!(file_sink_warning(), "警告: 无法写日志文件，改为输出到终端");
     }
 }

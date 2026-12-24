@@ -15,6 +15,8 @@ use crossterm::terminal::ClearType;
 use crossterm::{cursor, execute, terminal};
 use unicode_width::UnicodeWidthChar;
 
+use crate::tr;
+
 /// What the user did with the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavOutcome {
@@ -37,7 +39,6 @@ pub struct NavSelect {
 }
 
 const DEFAULT_PAGE_SIZE: usize = 15;
-const DEFAULT_HELP: &str = "↑↓ navigate · → or Enter select · ← back · type to filter · Esc cancel";
 
 impl NavSelect {
     pub fn new(prompt: impl Into<String>, options: Vec<String>) -> Self {
@@ -80,9 +81,12 @@ impl NavSelect {
         let (_, rows) = effective_size(terminal::size().ok());
         let page_size = self.page_size.min(rows.saturating_sub(4)).max(3);
 
-        let help = self
-            .help_message
-            .unwrap_or_else(|| DEFAULT_HELP.to_string());
+        let help = self.help_message.unwrap_or_else(|| {
+            tr!(
+                "↑↓ 移动 · → 或回车选择 · ← 返回 · 输入文字筛选 · Esc 取消",
+                "↑↓ navigate · → or Enter select · ← back · type to filter · Esc cancel"
+            )
+        });
         let mut state = NavState::new(self.options, page_size).with_folded(self.folded);
         let mut stdout = std::io::stdout();
 
@@ -247,6 +251,12 @@ impl NavState {
     }
 }
 
+/// Pad with spaces to a display width (CJK chars count as 2 columns).
+pub(crate) fn pad_to_width(text: &str, cols: usize) -> String {
+    let used: usize = text.chars().map(|c| c.width().unwrap_or(0)).sum();
+    format!("{text}{}", " ".repeat(cols.saturating_sub(used)))
+}
+
 /// Truncate to a display width (CJK chars count as 2 columns), appending `…`
 /// when the string was cut. Guarantees the result fits within `max_cols`, which
 /// the renderer relies on to keep one option per terminal row.
@@ -335,11 +345,15 @@ fn render(
 
     let (start, end) = state.visible_window();
     if state.filtered.is_empty() {
-        write!(out, "{}\r\n", "  (no matches)".dimmed())?;
+        write!(
+            out,
+            "{}\r\n",
+            tr!("  （没有匹配项）", "  (no matches)").dimmed()
+        )?;
         lines += 1;
     }
     if start > 0 {
-        write!(out, "{}\r\n", "  ▲ more".dimmed())?;
+        write!(out, "{}\r\n", tr!("  ▲ 更多", "  ▲ more").dimmed())?;
         lines += 1;
     }
     for (row, &original) in state.filtered[start..end].iter().enumerate() {
@@ -352,7 +366,7 @@ fn render(
         lines += 1;
     }
     if end < state.filtered.len() {
-        write!(out, "{}\r\n", "  ▼ more".dimmed())?;
+        write!(out, "{}\r\n", tr!("  ▼ 更多", "  ▼ more").dimmed())?;
         lines += 1;
     }
 

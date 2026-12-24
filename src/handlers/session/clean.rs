@@ -96,7 +96,10 @@ fn local_sessions(
 ) -> Result<Vec<LocalSession>> {
     let status = SessionIndexCache::load_with_status(config_dir);
     if let Some(warning) = status.warning {
-        bail!("会话索引不可用，无法识别可清理的会话：{warning}");
+        bail!(tr!(
+            "会话索引不可用，无法识别可清理的会话：{warning}",
+            "The session index is unavailable, so sessions to clean cannot be identified: {warning}"
+        ));
     }
     let mut claude_projects: HashMap<PathBuf, String> = HashMap::new();
     if source.includes_claude() && roots.claude_projects.exists() {
@@ -251,10 +254,11 @@ fn build_plan(
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
-        bail!(
+        bail!(tr!(
             "找不到这些会话（需要完整 ID），未清理任何会话：{}",
-            unknown.join("、")
-        );
+            "These sessions were not found (full IDs are required); nothing was cleaned: {}",
+            unknown.join(&tr!("、", ", "))
+        ));
     }
     let temporary = temporary_roots();
     let missing: HashMap<String, bool> = sessions
@@ -373,7 +377,7 @@ impl fmt::Display for GroupRow<'_> {
         write!(
             f,
             "{}  {}",
-            self.group.category.label(),
+            self.group.category.text(),
             describe(self.group)
         )
     }
@@ -384,8 +388,9 @@ fn describe(group: &CleanupGroup) -> String {
         .last_active
         .map(|time| format_compact_relative_time(&time.to_rfc3339()))
         .unwrap_or_else(|| "?".to_string());
-    let mut text = format!(
+    let mut text = tr!(
         "{}  {} 个  {}  {}",
+        "{}  {} sessions  {}  {}",
         truncate_to_width(&group.project, PROJECT_WIDTH),
         group.members.len(),
         format_bytes(group.bytes),
@@ -409,15 +414,19 @@ fn print_preview(plan: &Plan) {
         let groups = &plan.groups[start..end];
         let (sessions, bytes) = totals(groups);
         println!(
-            "{} {}  {} 个  {}",
-            if category.selected_by_default() {
-                "[x]"
-            } else {
-                "[ ]"
-            },
-            category.label().bold(),
-            sessions,
-            format_bytes(bytes)
+            "{}",
+            tr!(
+                "{} {}  {} 个  {}",
+                "{} {}  {} sessions  {}",
+                if category.selected_by_default() {
+                    "[x]"
+                } else {
+                    "[ ]"
+                },
+                category.text().bold(),
+                sessions,
+                format_bytes(bytes)
+            )
         );
         for group in groups.iter().take(PREVIEW_GROUPS) {
             println!("      {}", describe(group));
@@ -425,10 +434,14 @@ fn print_preview(plan: &Plan) {
         if groups.len() > PREVIEW_GROUPS {
             let (sessions, bytes) = totals(&groups[PREVIEW_GROUPS..]);
             println!(
-                "      另有 {} 个项目  {} 个  {}",
-                groups.len() - PREVIEW_GROUPS,
-                sessions,
-                format_bytes(bytes)
+                "{}",
+                tr!(
+                    "      另有 {} 个项目  {} 个  {}",
+                    "      {} more projects  {} sessions  {}",
+                    groups.len() - PREVIEW_GROUPS,
+                    sessions,
+                    format_bytes(bytes)
+                )
             );
         }
         start = end;
@@ -436,9 +449,13 @@ fn print_preview(plan: &Plan) {
     let selected = plan.selection(&plan.default_groups());
     println!();
     println!(
-        "默认清理 [x]：{} 个会话，{}",
-        selected.len(),
-        format_bytes(plan.bytes(&selected))
+        "{}",
+        tr!(
+            "默认清理 [x]：{} 个会话，{}",
+            "Cleaned by default [x]: {} sessions, {}",
+            selected.len(),
+            format_bytes(plan.bytes(&selected))
+        )
     );
     print_protected(plan);
 }
@@ -448,9 +465,16 @@ fn print_protected(plan: &Plan) {
         let reasons: Vec<String> = plan
             .protected
             .iter()
-            .map(|(reason, count)| format!("{} {count}", reason.label()))
+            .map(|(reason, count)| format!("{} {count}", reason.text()))
             .collect();
-        println!("符合条件但受保护：{}", reasons.join("，"));
+        println!(
+            "{}",
+            tr!(
+                "符合条件但受保护：{}",
+                "Matching but protected: {}",
+                reasons.join(&tr!("，", ", "))
+            )
+        );
     }
 }
 
@@ -716,14 +740,22 @@ fn execute(
     let filter = FilterConfig::load()?;
     let sync_state = match (SyncState::load(), remote) {
         (Ok(state), _) => Some(state),
-        (Err(error), true) => return Err(error.context("没有可用的同步仓库，无法使用 --remote")),
+        (Err(error), true) => {
+            return Err(error.context(tr!(
+                "没有可用的同步仓库，无法使用 --remote",
+                "No sync repository is available, so --remote cannot be used"
+            )))
+        }
         (Err(_), false) => None,
     };
     // Held for the whole run so no push or pull sees half of it.
     let _repo_lock = match &sync_state {
         Some(state) => match RepoLock::acquire(&state.sync_repo_path)? {
             RepoLockOutcome::Acquired(lock) => Some(lock),
-            RepoLockOutcome::Busy => bail!("另一个同步正在进行，未清理任何会话；请稍后重试"),
+            RepoLockOutcome::Busy => bail!(tr!(
+                "另一个同步正在进行，未清理任何会话；请稍后重试",
+                "Another sync is running; nothing was cleaned. Try again later"
+            )),
         },
         None => None,
     };
@@ -736,7 +768,12 @@ fn execute(
         Utc::now(),
         MutationAccess::UserRequested,
     )
-    .context("上次中断的回收操作未能完成")?;
+    .with_context(|| {
+        tr!(
+            "上次中断的回收操作未能完成",
+            "An interrupted recycle operation could not be finished"
+        )
+    })?;
 
     let mut outcome = CleanOutcome::default();
     let mut records = Vec::new();
@@ -777,7 +814,10 @@ fn execute(
                 Ok(record) => records.push(record),
                 Err(error) => outcome.failed.push((
                     session.summary.session_id.clone(),
-                    format!("已移入回收区，但同步仓库中的副本未删除：{error:#}"),
+                    tr!(
+                        "已移入回收区，但同步仓库中的副本未删除：{error:#}",
+                        "Moved to the recycle store, but the copy in the sync repository was not deleted: {error:#}"
+                    ),
                 )),
             }
         }
@@ -786,7 +826,10 @@ fn execute(
         outcome.remote_deleted = records.len();
         let message = format!("cleanup(session): {} throwaway sessions", records.len());
         commit_batch_deletion(&repo.state, records, &message)
-            .context("会话已移入回收区，但同步仓库的删除未能提交")?;
+            .with_context(|| tr!(
+                "会话已移入回收区，但同步仓库的删除未能提交",
+                "Sessions were moved to the recycle store, but the deletion in the sync repository could not be committed"
+            ))?;
     }
     Ok(outcome)
 }
@@ -804,7 +847,10 @@ pub(super) fn clear_tombstone(session_id: &str) -> Result<()> {
     }
     let _repo_lock = match RepoLock::acquire(&state.sync_repo_path)? {
         RepoLockOutcome::Acquired(lock) => lock,
-        RepoLockOutcome::Busy => bail!("另一个同步正在进行，未恢复会话；请稍后重试"),
+        RepoLockOutcome::Busy => bail!(tr!(
+            "另一个同步正在进行，未恢复会话；请稍后重试",
+            "Another sync is running; the session was not restored. Try again later"
+        )),
     };
     let mut registry = TombstoneRegistry::load(&state.sync_repo_path)?;
     registry
@@ -821,23 +867,38 @@ pub(super) fn clear_tombstone(session_id: &str) -> Result<()> {
 
 fn print_outcome(outcome: &CleanOutcome, recycle: &Path) {
     println!(
-        "{} 已将 {} 个会话（{}）移入回收区 {}",
-        "✓".green(),
-        outcome.cleaned,
-        format_bytes(outcome.bytes),
-        recycle.display()
+        "{}",
+        tr!(
+            "{} 已将 {} 个会话（{}）移入回收区 {}",
+            "{} Moved {} sessions ({}) to the recycle store {}",
+            "✓".green(),
+            outcome.cleaned,
+            format_bytes(outcome.bytes),
+            recycle.display()
+        )
     );
     if outcome.remote_deleted > 0 {
-        println!(
+        println!("{}", tr!(
             "  同步仓库已删除 {} 个会话并提交到本地，下次推送后其他设备也会删除",
+            "  Deleted {} sessions from the sync repository and committed locally; other devices drop them after the next push",
             outcome.remote_deleted
-        );
+        ));
     }
     if outcome.cleaned > 0 {
-        println!("  恢复：ccs session restore <会话 ID>");
+        println!(
+            "{}",
+            tr!(
+                "  恢复：ccs session restore <会话 ID>",
+                "  Restore: ccs session restore <session ID>"
+            )
+        );
     }
     for (id, error) in &outcome.failed {
-        eprintln!("{} {id}：{error}", "失败".red());
+        eprintln!(
+            "{} {}",
+            tr!("失败", "Failed").red(),
+            tr!("{id}：{error}", "{id}: {error}")
+        );
     }
 }
 
@@ -846,15 +907,22 @@ fn print_outcome(outcome: &CleanOutcome, recycle: &Path) {
 /// Subagent transcripts used to be pushed under their parent's session ID. They are not
 /// synced any more, so the copies only take up space on every device.
 pub fn handle_repo_subagents_clean(dry_run: bool, yes: bool) -> Result<()> {
-    let state = SyncState::load().context("没有可用的同步仓库")?;
+    let state = SyncState::load()
+        .with_context(|| tr!("没有可用的同步仓库", "No sync repository is available"))?;
     let filter = FilterConfig::load()?;
     let _lock = match RepoLock::acquire(&state.sync_repo_path)? {
         RepoLockOutcome::Acquired(lock) => lock,
-        RepoLockOutcome::Busy => bail!("另一个同步正在进行，请稍后重试"),
+        RepoLockOutcome::Busy => bail!(tr!(
+            "另一个同步正在进行，请稍后重试",
+            "Another sync is running. Try again later"
+        )),
     };
     let repo = scm::open(&state.sync_repo_path)?;
     if crate::sync::scope::is_partial_checkout(repo.as_ref())? {
-        bail!("这台设备只检出了部分项目，请在同步全部项目的设备上运行");
+        bail!(tr!(
+            "这台设备只检出了部分项目，请在同步全部项目的设备上运行",
+            "This device has only some projects checked out; run this on a device that syncs every project"
+        ));
     }
     let projects = state.sync_repo_path.join(&filter.sync_subdirectory);
     let projects = validate_sync_projects_root(&state.sync_repo_path, &projects)?;
@@ -875,13 +943,23 @@ pub fn handle_repo_subagents_clean(dry_run: bool, yes: bool) -> Result<()> {
         }
     }
     if files.is_empty() {
-        println!("同步仓库里没有子代理记录。");
+        println!(
+            "{}",
+            tr!(
+                "同步仓库里没有子代理记录。",
+                "There are no subagent transcripts in the sync repository."
+            )
+        );
         return Ok(());
     }
     println!(
-        "同步仓库里有 {} 个子代理记录，{}。",
-        files.len(),
-        format_bytes(bytes)
+        "{}",
+        tr!(
+            "同步仓库里有 {} 个子代理记录，{}。",
+            "The sync repository holds {} subagent transcripts, {}.",
+            files.len(),
+            format_bytes(bytes)
+        )
     );
     if dry_run {
         return Ok(());
@@ -889,19 +967,34 @@ pub fn handle_repo_subagents_clean(dry_run: bool, yes: bool) -> Result<()> {
     if !yes {
         let terminal = atty::is(atty::Stream::Stdin) && atty::is(atty::Stream::Stdout);
         if !terminal {
-            println!("以上为预览，没有改动任何文件。加 --yes 删除。");
+            println!(
+                "{}",
+                tr!(
+                    "以上为预览，没有改动任何文件。加 --yes 删除。",
+                    "This is a preview; no files were changed. Add --yes to delete."
+                )
+            );
             return Ok(());
         }
-        let confirmed = Confirm::new("从同步仓库删除？本机文件不动，git 历史仍保留。")
-            .with_default(false)
-            .prompt_skippable()?;
+        let confirmed = Confirm::new(&tr!(
+            "从同步仓库删除？本机文件不动，git 历史仍保留。",
+            "Delete from the sync repository? Local files are not touched, and git history is kept."
+        ))
+        .with_default(false)
+        .prompt_skippable()?;
         if confirmed != Some(true) {
-            println!("已取消，没有改动。");
+            println!(
+                "{}",
+                tr!("已取消，没有改动。", "Cancelled, nothing changed.")
+            );
             return Ok(());
         }
     }
     if repo.has_changes()? {
-        bail!("同步仓库里有未提交的改动，没有删除任何文件；请先运行 `ccs push`");
+        bail!(tr!(
+            "同步仓库里有未提交的改动，没有删除任何文件；请先运行 `ccs push`",
+            "The sync repository has uncommitted changes, so nothing was deleted; run `ccs push` first"
+        ));
     }
     for file in &files {
         validate_regular_candidate(&projects, file)?;
@@ -909,14 +1002,24 @@ pub fn handle_repo_subagents_clean(dry_run: bool, yes: bool) -> Result<()> {
     }
     repo.stage_all()?;
     repo.commit(&format!("cleanup: {} subagent transcripts", files.len()))?;
-    println!("{} 已删除并提交到本地同步仓库，下次推送后生效", "✓".green());
+    println!(
+        "{}",
+        tr!(
+        "{} 已删除并提交到本地同步仓库，下次推送后生效",
+        "{} Deleted and committed to the local sync repository; takes effect after the next push",
+        "✓".green()
+    )
+    );
     Ok(())
 }
 
 /// Handle `ccs session clean`.
 pub fn handle_session_clean(source: SessionSourceFilter, options: CleanOptions) -> Result<()> {
     if source == SessionSourceFilter::Agy {
-        bail!("Agy 会话是只读的，不能清理");
+        bail!(tr!(
+            "Agy 会话是只读的，不能清理",
+            "Agy sessions are read-only and cannot be cleaned"
+        ));
     }
     // Observing only: a preview must never set off automatic maintenance.
     let scan = scan_all_session_summaries_with_report_mode(
@@ -951,21 +1054,27 @@ pub fn handle_session_clean(source: SessionSourceFilter, options: CleanOptions) 
             let value = plan_json(&plan, &selected, None);
             println!("{}", serde_json::to_string_pretty(&value)?);
         } else if plan.candidates.is_empty() {
-            println!("没有需要清理的会话。");
+            println!("{}", tr!("没有需要清理的会话。", "No sessions to clean."));
         } else {
             print_preview(&plan);
-            println!("以上为预览，没有改动任何文件。加 --yes 清理带 [x] 的部分。");
+            println!("{}", tr!(
+                "以上为预览，没有改动任何文件。加 --yes 清理带 [x] 的部分。",
+                "This is a preview; no files were changed. Add --yes to clean the groups marked [x]."
+            ));
         }
         return Ok(());
     }
     if incomplete {
-        bail!("会话没有扫描完整，未清理任何会话；请先处理上面的警告");
+        bail!(tr!(
+            "会话没有扫描完整，未清理任何会话；请先处理上面的警告",
+            "The session scan was incomplete, so nothing was cleaned; resolve the warning above first"
+        ));
     }
 
     let mut remote = options.remote;
     if interactive {
         if plan.candidates.is_empty() {
-            println!("没有需要清理的会话。");
+            println!("{}", tr!("没有需要清理的会话。", "No sessions to clean."));
             return Ok(());
         }
         let rows: Vec<GroupRow> = plan
@@ -974,41 +1083,63 @@ pub fn handle_session_clean(source: SessionSourceFilter, options: CleanOptions) 
             .enumerate()
             .map(|(index, group)| GroupRow { index, group })
             .collect();
-        let chosen = MultiSelect::new("清理哪些会话？", rows)
-            .with_default(&defaults)
-            .with_page_size(15)
-            .with_help_message("空格勾选，输入文字筛选，回车继续，Esc 取消")
-            .with_formatter(&|chosen| format!("{} 组", chosen.len()))
-            .prompt_skippable()?;
+        let chosen = MultiSelect::new(
+            &tr!("清理哪些会话？", "Which sessions should be cleaned?"),
+            rows,
+        )
+        .with_default(&defaults)
+        .with_page_size(15)
+        .with_help_message(&tr!(
+            "空格勾选，输入文字筛选，回车继续，Esc 取消",
+            "Space to toggle, type to filter, Enter to continue, Esc to cancel"
+        ))
+        .with_formatter(&|chosen| tr!("{} 组", "{} groups", chosen.len()))
+        .prompt_skippable()?;
         let Some(chosen) = chosen.filter(|chosen| !chosen.is_empty()) else {
-            println!("已取消，没有改动。");
+            println!(
+                "{}",
+                tr!("已取消，没有改动。", "Cancelled, nothing changed.")
+            );
             return Ok(());
         };
         let chosen: Vec<usize> = chosen.iter().map(|row| row.index).collect();
         selected = plan.selection(&chosen);
         println!(
-            "共 {} 个会话，{}",
-            selected.len(),
-            format_bytes(plan.bytes(&selected))
+            "{}",
+            tr!(
+                "共 {} 个会话，{}",
+                "{} sessions, {}",
+                selected.len(),
+                format_bytes(plan.bytes(&selected))
+            )
         );
         let synced = selected
             .iter()
             .any(|index| plan.candidates[*index].session.source == SessionSource::Claude);
         if !remote && synced && SyncState::load().is_ok() {
-            let answer = Confirm::new("同时从同步仓库删除，让其他设备也删掉？")
-                .with_default(false)
-                .prompt_skippable()?;
+            let answer = Confirm::new(&tr!(
+                "同时从同步仓库删除，让其他设备也删掉？",
+                "Also delete from the sync repository, so other devices drop them?"
+            ))
+            .with_default(false)
+            .prompt_skippable()?;
             let Some(answer) = answer else {
-                println!("已取消，没有改动。");
+                println!(
+                    "{}",
+                    tr!("已取消，没有改动。", "Cancelled, nothing changed.")
+                );
                 return Ok(());
             };
             remote = answer;
         }
-        let confirmed = Confirm::new("移入回收区？")
+        let confirmed = Confirm::new(&tr!("移入回收区？", "Move to the recycle store?"))
             .with_default(false)
             .prompt_skippable()?;
         if confirmed != Some(true) {
-            println!("已取消，没有改动。");
+            println!(
+                "{}",
+                tr!("已取消，没有改动。", "Cancelled, nothing changed.")
+            );
             return Ok(());
         }
     }
@@ -1026,7 +1157,7 @@ pub fn handle_session_clean(source: SessionSourceFilter, options: CleanOptions) 
         let value = plan_json(&plan, &selected, Some(&outcome));
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else if selected.is_empty() {
-        println!("没有需要清理的会话。");
+        println!("{}", tr!("没有需要清理的会话。", "No sessions to clean."));
     } else {
         print_outcome(&outcome, &config_dir.join("session-recycle"));
     }
@@ -1036,7 +1167,11 @@ pub fn handle_session_clean(source: SessionSourceFilter, options: CleanOptions) 
             std::io::Write::flush(&mut std::io::stdout())?;
             std::process::exit(1);
         }
-        bail!("{} 个会话未能完全清理", outcome.failed.len());
+        bail!(tr!(
+            "{} 个会话未能完全清理",
+            "{} sessions could not be fully cleaned",
+            outcome.failed.len()
+        ));
     }
     Ok(())
 }

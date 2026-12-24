@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::history::OperationType;
+use crate::tr;
 
 /// Represents a snapshot of conversation files at a point in time
 ///
@@ -440,17 +441,25 @@ impl Snapshot {
         // Log size information - always show this for visibility
         if size_mb > 100.0 {
             println!(
-                "    {} Loading large snapshot: {} ({:.1} MB) - This may take a moment...",
-                "⚠".yellow(),
-                snapshot_path.file_name().unwrap().to_string_lossy().cyan(),
-                size_mb
+                "{}",
+                tr!(
+                    "    {} 正在读取大快照: {}（{:.1} MB），可能需要一会儿...",
+                    "    {} Loading large snapshot: {} ({:.1} MB) - This may take a moment...",
+                    "⚠".yellow(),
+                    snapshot_path.file_name().unwrap().to_string_lossy().cyan(),
+                    size_mb
+                )
             );
         } else {
             println!(
-                "    {} snapshot: {} ({:.1} MB)",
-                "Loading".dimmed(),
-                snapshot_path.file_name().unwrap().to_string_lossy().cyan(),
-                size_mb
+                "{}",
+                tr!(
+                    "    {}快照: {}（{:.1} MB）",
+                    "    {} snapshot: {} ({:.1} MB)",
+                    tr!("读取", "Loading").dimmed(),
+                    snapshot_path.file_name().unwrap().to_string_lossy().cyan(),
+                    size_mb
+                )
             );
         }
 
@@ -463,13 +472,25 @@ impl Snapshot {
         })?;
 
         // Log file count information
-        println!("    {} {} files", "Contains".dimmed(), snapshot.files.len());
+        println!(
+            "{}",
+            tr!(
+                "    {} {} 个文件",
+                "    {} {} files",
+                tr!("包含", "Contains").dimmed(),
+                snapshot.files.len()
+            )
+        );
 
         // Warn if unusually large number of files
         if snapshot.files.len() > 1000 {
             println!(
-                "    {} Large number of files - this is a full (non-differential) snapshot",
-                "Note:".yellow()
+                "{}",
+                tr!(
+                    "    {} 文件较多，这是完整快照（非差异快照）",
+                    "    {} Large number of files - this is a full (non-differential) snapshot",
+                    tr!("提示:", "Note:").yellow()
+                )
             );
         }
 

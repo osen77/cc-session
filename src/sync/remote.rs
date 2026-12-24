@@ -2,6 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use colored::Colorize;
 
 use crate::scm;
+use crate::tr;
 use crate::BINARY_NAME;
 
 use super::state::SyncState;
@@ -11,22 +12,31 @@ pub fn show_remote() -> Result<()> {
     let state = SyncState::load()?;
     let repo = scm::open(&state.sync_repo_path)?;
 
-    println!("{}", "=== SCM Remote Configuration ===".bold().cyan());
+    println!(
+        "{}",
+        tr!("=== 远端设置 ===", "=== SCM Remote Configuration ===")
+            .bold()
+            .cyan()
+    );
     println!();
 
     // Show sync repository directory
     println!(
         "{} {}",
-        "Sync Directory:".bold(),
+        tr!("同步目录:", "Sync Directory:").bold(),
         state.sync_repo_path.display().to_string().cyan()
     );
 
     // Show backend type
-    println!("{} Git", "Backend:".bold());
+    println!("{} Git", tr!("后端:", "Backend:").bold());
 
     // Show current branch
     if let Ok(branch) = repo.current_branch() {
-        println!("{} {}", "Current Branch:".bold(), branch.cyan());
+        println!(
+            "{} {}",
+            tr!("当前分支:", "Current Branch:").bold(),
+            branch.cyan()
+        );
     }
 
     println!();
@@ -35,22 +45,25 @@ pub fn show_remote() -> Result<()> {
     let remotes = repo.list_remotes()?;
 
     if remotes.is_empty() {
-        println!("{}", "No remotes configured".yellow());
+        println!("{}", tr!("未设置远端", "No remotes configured").yellow());
         println!(
             "\n{} {} remote set origin <url>",
-            "Hint:".cyan(),
+            tr!("提示:", "Hint:").cyan(),
             BINARY_NAME
         );
         return Ok(());
     }
 
     for name in &remotes {
-        println!("{} {}", "Remote:".bold(), name.cyan());
+        println!("{} {}", tr!("远端:", "Remote:").bold(), name.cyan());
 
         if let Ok(url) = repo.get_remote_url(name) {
-            println!("  URL: {url}");
+            println!("{}", tr!("  地址: {url}", "  URL: {url}"));
         } else {
-            println!("  URL: {}", "None".yellow());
+            println!(
+                "{}",
+                tr!("  地址: {}", "  URL: {}", tr!("无", "None").yellow())
+            );
         }
 
         println!();
@@ -71,14 +84,16 @@ pub fn set_remote(name: &str, url: &str) -> Result<()> {
         && !url.starts_with("ssh://")
     {
         return Err(anyhow!(
-            "Invalid URL format: {url}\n\
+            tr!(
+                "地址格式不对: {url}\n\n地址要以下列之一开头:\n- https://（如 https://github.com/user/repo.git）\n- http://（如 http://gitlab.com/user/repo.git）\n- git@（如 git@github.com:user/repo.git）\n- ssh://（如 ssh://git@github.com/user/repo.git）",
+                "Invalid URL format: {url}\n\
             \n\
             URL must start with:\n\
             - https:// (e.g., https://github.com/user/repo.git)\n\
             - http:// (e.g., http://gitlab.com/user/repo.git)\n\
             - git@ (e.g., git@github.com:user/repo.git)\n\
             - ssh:// (e.g., ssh://git@github.com/user/repo.git)"
-        ));
+            )));
     }
 
     // Check if remote exists
@@ -86,25 +101,37 @@ pub fn set_remote(name: &str, url: &str) -> Result<()> {
 
     if remote_exists {
         // Update existing remote
-        repo.set_remote_url(name, url)
-            .with_context(|| format!("Failed to update remote '{name}' URL"))?;
+        repo.set_remote_url(name, url).with_context(|| {
+            tr!(
+                "无法修改远端 '{name}' 的地址",
+                "Failed to update remote '{name}' URL"
+            )
+        })?;
 
         println!(
-            "{} Updated remote '{}' to: {}",
-            "✓".green().bold(),
-            name.cyan(),
-            url
+            "{}",
+            tr!(
+                "{} 远端 '{}' 已改为: {}",
+                "{} Updated remote '{}' to: {}",
+                "✓".green().bold(),
+                name.cyan(),
+                url
+            )
         );
     } else {
         // Create new remote
         repo.add_remote(name, url)
-            .with_context(|| format!("Failed to create remote '{name}'"))?;
+            .with_context(|| tr!("无法添加远端 '{name}'", "Failed to create remote '{name}'"))?;
 
         println!(
-            "{} Created remote '{}': {}",
-            "✓".green().bold(),
-            name.cyan(),
-            url
+            "{}",
+            tr!(
+                "{} 已添加远端 '{}': {}",
+                "{} Created remote '{}': {}",
+                "✓".green().bold(),
+                name.cyan(),
+                url
+            )
         );
     }
 
@@ -115,7 +142,7 @@ pub fn set_remote(name: &str, url: &str) -> Result<()> {
         state.save()?;
     }
 
-    println!("\n{} {} push", "Next:".cyan(), BINARY_NAME);
+    println!("\n{} {} push", tr!("下一步:", "Next:").cyan(), BINARY_NAME);
 
     Ok(())
 }
@@ -127,14 +154,25 @@ pub fn remove_remote(name: &str) -> Result<()> {
 
     // Check if remote exists
     if !repo.has_remote(name) {
-        return Err(anyhow!("Remote '{name}' not found"));
+        return Err(anyhow!(tr!(
+            "没有名为 '{name}' 的远端",
+            "Remote '{name}' not found"
+        )));
     }
 
     // Remove the remote
     repo.remove_remote(name)
-        .with_context(|| format!("Failed to remove remote '{name}'"))?;
+        .with_context(|| tr!("无法移除远端 '{name}'", "Failed to remove remote '{name}'"))?;
 
-    println!("{} Removed remote '{}'", "✓".green().bold(), name.cyan());
+    println!(
+        "{}",
+        tr!(
+            "{} 已移除远端 '{}'",
+            "{} Removed remote '{}'",
+            "✓".green().bold(),
+            name.cyan()
+        )
+    );
 
     // Update state if this was the origin remote
     if name == "origin" {

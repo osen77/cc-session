@@ -94,8 +94,8 @@ fn oversized_sessions_are_summarized_once_and_shown_in_push_and_status() {
     fs::remove_file(temp.path().join("ccs.log")).unwrap();
     let push = ccs(&temp, &["push", "--no-config"]);
     let text = stdout(&push);
-    assert!(text.contains("Skipped (>1 MB): 2"), "{text}");
-    assert!(text.contains("Added: 1"), "{text}");
+    assert!(text.contains("已跳过（超过 1 MB）: 2"), "{text}");
+    assert!(text.contains("新增: 1"), "{text}");
     let log = fs::read_to_string(temp.path().join("ccs.log")).unwrap();
     assert_eq!(log.matches("跳过 2 个超过 1 MB 的文件").count(), 1, "{log}");
     assert!(!log.contains("Skipping file larger"), "{log}");
@@ -126,7 +126,7 @@ fn max_file_size_flag_is_range_checked_and_shown() {
         stdout(&ccs(&temp, &["config", "--max-file-size-mb", valid]));
     }
     let shown = stdout(&ccs(&temp, &["config", "--show"]));
-    assert!(shown.contains("52428800 bytes (50.00 MB)"), "{shown}");
+    assert!(shown.contains("52428800 字节 (50.00 MB)"), "{shown}");
     let saved = fs::read_to_string(&config).unwrap();
     assert!(saved.contains("max_file_size_bytes = 52428800"), "{saved}");
 }
@@ -144,7 +144,7 @@ fn subagent_transcripts_never_stand_in_for_their_parent_session() {
     write_session(&project.join("other.jsonl"), "other", 10);
 
     let first = stdout(&ccs(&temp, &["push", "--no-config"]));
-    assert!(first.contains("Added: 1"), "{first}");
+    assert!(first.contains("新增: 1"), "{first}");
     let mut names: Vec<_> = fs::read_dir(&repo)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -153,8 +153,8 @@ fn subagent_transcripts_never_stand_in_for_their_parent_session() {
     assert_eq!(names, ["other.jsonl"]);
 
     let second = stdout(&ccs(&temp, &["push", "--no-config"]));
-    assert!(second.contains("Modified: 0"), "{second}");
-    assert!(second.contains("Unchanged: 1"), "{second}");
+    assert!(second.contains("修改: 0"), "{second}");
+    assert!(second.contains("未变: 1"), "{second}");
 }
 
 #[test]

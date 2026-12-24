@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::merge;
 use crate::parser::ConversationSession;
 use crate::sync::discovery::SessionDigest;
+use crate::tr;
 
 /// Represents a conflict between local and remote versions of the same conversation session.
 ///
@@ -286,13 +287,14 @@ impl Conflict {
 
     /// Get a human-readable description of the conflict
     pub fn description(&self) -> String {
-        format!(
-            "Session {} has diverged:\n  Local: {} messages, last update: {}\n  Remote: {} messages, last update: {}",
+        let unknown = tr!("未知", "unknown");
+        tr!(
+            "会话 {} 两边内容不同:\n  本机: {} 条消息，最近更新 {}\n  远端: {} 条消息，最近更新 {}", "Session {} has diverged:\n  Local: {} messages, last update: {}\n  Remote: {} messages, last update: {}",
             self.session_id,
             self.local_message_count,
-            self.local_timestamp.as_deref().unwrap_or("unknown"),
+            self.local_timestamp.as_deref().unwrap_or(&unknown),
             self.remote_message_count,
-            self.remote_timestamp.as_deref().unwrap_or("unknown")
+            self.remote_timestamp.as_deref().unwrap_or(&unknown)
         )
     }
 

@@ -60,3 +60,38 @@ fn unreadable_configuration_does_not_break_help() {
     assert!(output.status.success());
     assert!(text(&output.stdout).contains("用法: ccs"));
 }
+
+/// Command output follows the language, JSON does not.
+#[test]
+fn output_follows_the_language_but_json_stays_the_same() {
+    let config = TempDir::new().unwrap();
+    let run = |lang, args: &[&str]| {
+        let output = ccs(&config, Some(lang), args);
+        text(&output.stdout) + &text(&output.stderr)
+    };
+    let chinese = |text: &str| text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    for args in [
+        &["config", "--show"][..],
+        &["session", "projects"],
+        &["session", "clean", "--dry-run"],
+        &["session", "maintain", "--status"],
+        &["session", "ignore", "--list"],
+        &["session", "show", "missing"],
+        &["schedule", "show"],
+        &["hooks", "show"],
+        &["hooks", "status"],
+        &["automate", "--status"],
+        &["status"],
+        &["history", "list"],
+        &["unlock-delete", "--status"],
+    ] {
+        let (zh, en) = (run("zh", args), run("en", args));
+        assert!(chinese(&zh), "{args:?} in Chinese: {zh}");
+        assert!(!chinese(&en), "{args:?} in English: {en}");
+    }
+    let json = &["session", "clean", "--dry-run", "--json"];
+    assert_eq!(
+        text(&ccs(&config, Some("zh"), json).stdout),
+        text(&ccs(&config, Some("en"), json).stdout)
+    );
+}

@@ -32,6 +32,7 @@ use crate::sync::session_write::{
     NewSessionWriteOutcome, SessionBaseline,
 };
 use crate::sync::tombstone::TombstoneRegistry;
+use crate::tr;
 use crate::undo::Snapshot;
 use crate::BINARY_NAME;
 
@@ -50,8 +51,12 @@ impl std::fmt::Display for PullIncomplete {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "pull incomplete: {} session(s) were deferred safely",
-            self.sessions.len()
+            "{}",
+            tr!(
+                "拉取未全部完成: {} 个会话已安全暂缓",
+                "pull incomplete: {} session(s) were deferred safely",
+                self.sessions.len()
+            )
         )
     }
 }
@@ -545,7 +550,12 @@ pub fn pull_history(
     use crate::VerbosityLevel;
 
     if verbosity != VerbosityLevel::Quiet {
-        println!("{}", "Pulling Claude Code history...".cyan().bold());
+        println!(
+            "{}",
+            tr!("正在拉取会话...", "Pulling Claude Code history...")
+                .cyan()
+                .bold()
+        );
     }
 
     let state = SyncState::load()?;
@@ -554,7 +564,7 @@ pub fn pull_history(
     // rebases and rewrites the working tree, so it cannot overlap a push.
     let Some(_repo_lock) = crate::sync::repo_lock::RepoLock::acquire_or_report(
         &state.sync_repo_path,
-        "拉取",
+        &tr!("拉取", "pull"),
         verbosity,
     )?
     else {
@@ -583,10 +593,25 @@ pub fn pull_history(
 
     // Fetch from remote if configured
     if fetch_remote && state.has_remote {
-        println!("  {} from remote...", "Fetching".cyan());
+        println!(
+            "{}",
+            tr!(
+                "  正在从远端{}...",
+                "  {} from remote...",
+                tr!("获取", "Fetching").cyan()
+            )
+        );
 
         super::push::update_from_remote(repo.as_ref(), &state.sync_repo_path, &branch_name)?;
-        println!("  {} Pulled from origin/{}", "✓".green(), branch_name);
+        println!(
+            "{}",
+            tr!(
+                "  {} 已从 origin/{} 拉取",
+                "  {} Pulled from origin/{}",
+                "✓".green(),
+                branch_name
+            )
+        );
     }
 
     // After the fetch, because the remote may just have gained a project this
@@ -604,14 +629,25 @@ pub fn pull_history(
     match &tombstones {
         Ok(registry) if !registry.is_empty() => {
             if verbosity != VerbosityLevel::Quiet {
-                println!("  {} tombstones...", "Checking".cyan());
+                println!(
+                    "{}",
+                    tr!(
+                        "  正在{}删除记录...",
+                        "  {} tombstones...",
+                        tr!("检查", "Checking").cyan()
+                    )
+                );
             }
             let propagated_deletes = propagate_tombstones(&roots, registry)?;
             if propagated_deletes > 0 && verbosity != VerbosityLevel::Quiet {
                 println!(
-                    "  {} Propagated {} intentional deletion(s) from other devices",
-                    "✓".green(),
-                    propagated_deletes
+                    "{}",
+                    tr!(
+                        "  {} 已同步其他设备上的 {} 个删除",
+                        "  {} Propagated {} intentional deletion(s) from other devices",
+                        "✓".green(),
+                        propagated_deletes
+                    )
                 );
             }
         }
@@ -622,21 +658,44 @@ pub fn pull_history(
     }
 
     // Discover local sessions.
-    println!("  {} local sessions...", "Discovering".cyan());
+    println!(
+        "{}",
+        tr!(
+            "  正在{}本机会话...",
+            "  {} local sessions...",
+            tr!("查找", "Discovering").cyan()
+        )
+    );
     let local_sessions: Vec<SessionDigest> =
         super::discovery::discover_local_digests(&roots, &filter, false)?;
     println!(
-        "  {} {} local sessions",
-        "Found".green(),
-        local_sessions.len()
+        "{}",
+        tr!(
+            "  {} {} 个本机会话",
+            "  {} {} local sessions",
+            tr!("找到", "Found").green(),
+            local_sessions.len()
+        )
     );
 
     // Discover remote sessions
     let remote_projects_dir = state.sync_repo_path.join(&filter.sync_subdirectory);
     // Nothing has been pushed to a brand new repository yet.
-    fs::create_dir_all(&remote_projects_dir).context("无法创建同步仓库的项目目录")?;
+    fs::create_dir_all(&remote_projects_dir).with_context(|| {
+        tr!(
+            "无法创建同步仓库的项目目录",
+            "Could not create the projects directory in the sync repository"
+        )
+    })?;
     validate_sync_projects_root(&state.sync_repo_path, &remote_projects_dir)?;
-    println!("  {} remote sessions...", "Discovering".cyan());
+    println!(
+        "{}",
+        tr!(
+            "  正在{}远端会话...",
+            "  {} remote sessions...",
+            tr!("查找", "Discovering").cyan()
+        )
+    );
     let mut discovered_remote_sessions: Vec<SessionDigest> =
         discover_repo_digests(&remote_projects_dir, &filter)?;
     if let Ok(registry) = &tombstones {
@@ -729,9 +788,13 @@ pub fn pull_history(
         }
     }
     println!(
-        "  {} {} remote sessions",
-        "Found".green(),
-        remote_sessions.len()
+        "{}",
+        tr!(
+            "  {} {} 个远端会话",
+            "  {} {} remote sessions",
+            tr!("找到", "Found").green(),
+            remote_sessions.len()
+        )
     );
     let remote_paths: HashMap<String, PathBuf> = remote_sessions
         .iter()
@@ -744,9 +807,13 @@ pub fn pull_history(
         .collect::<Result<_>>()?;
     if suppressed_remote_count > 0 && verbosity != VerbosityLevel::Quiet {
         println!(
-            "  {} Suppressed {} unchanged locally recycled session(s)",
-            "✓".green(),
-            suppressed_remote_count
+            "{}",
+            tr!(
+                "  {} 跳过 {} 个本机已回收且没有更新的会话",
+                "  {} Suppressed {} unchanged locally recycled session(s)",
+                "✓".green(),
+                suppressed_remote_count
+            )
         );
     }
 
@@ -755,7 +822,14 @@ pub fn pull_history(
     // ============================================================================
     // Detect conflicts FIRST so we only backup files that will be modified
     if verbosity != VerbosityLevel::Quiet {
-        println!("  {} conflicts...", "Detecting".cyan());
+        println!(
+            "{}",
+            tr!(
+                "  正在{}冲突...",
+                "  {} conflicts...",
+                tr!("检查", "Detecting").cyan()
+            )
+        );
     }
     let mut detector = ConflictDetector::new();
     detector.detect_digests(&local_sessions, &remote_sessions);
@@ -765,31 +839,57 @@ pub fn pull_history(
     // ============================================================================
     if verbosity != VerbosityLevel::Quiet {
         println!();
-        println!("{}", "Pull Summary:".bold().cyan());
-        println!("  {} Local sessions: {}", "•".cyan(), local_sessions.len());
+        println!("{}", tr!("拉取概览:", "Pull Summary:").bold().cyan());
         println!(
-            "  {} Remote sessions: {}",
-            "•".cyan(),
-            remote_sessions.len()
+            "{}",
+            tr!(
+                "  {} 本机会话: {}",
+                "  {} Local sessions: {}",
+                "•".cyan(),
+                local_sessions.len()
+            )
+        );
+        println!(
+            "{}",
+            tr!(
+                "  {} 远端会话: {}",
+                "  {} Remote sessions: {}",
+                "•".cyan(),
+                remote_sessions.len()
+            )
         );
         println!();
     }
 
     if verbosity == VerbosityLevel::Verbose {
-        println!("{}", "Remote sessions to be pulled:".bold());
+        println!(
+            "{}",
+            tr!("将拉取的远端会话:", "Remote sessions to be pulled:").bold()
+        );
         for (idx, session) in remote_sessions.iter().enumerate().take(20) {
             let relative_path = Path::new(&session.file_path)
                 .strip_prefix(&remote_projects_dir)
                 .unwrap_or(Path::new(&session.file_path));
             println!(
-                "  {}. {} ({} messages)",
-                idx + 1,
-                relative_path.display(),
-                session.message_count
+                "{}",
+                tr!(
+                    "  {}. {}（{} 条消息）",
+                    "  {}. {} ({} messages)",
+                    idx + 1,
+                    relative_path.display(),
+                    session.message_count
+                )
             );
         }
         if remote_sessions.len() > 20 {
-            println!("  ... and {} more", remote_sessions.len() - 20);
+            println!(
+                "{}",
+                tr!(
+                    "  ... 还有 {} 个",
+                    "  ... and {} more",
+                    remote_sessions.len() - 20
+                )
+            );
         }
         println!();
     }
@@ -797,16 +897,19 @@ pub fn pull_history(
     // Confirm before capturing baselines so interactive waiting cannot make the
     // snapshot stale before conflict resolution even begins.
     if interactive && interactive_conflict::is_interactive() {
-        let confirm =
-            Confirm::new("Do you want to proceed with pulling and merging these changes?")
-                .with_default(true)
-                .with_help_message(
-                    "This will merge remote sessions into your local Claude Code history",
-                )
-                .prompt()
-                .context("Failed to get confirmation")?;
+        let confirm = Confirm::new(&tr!(
+            "确认拉取并合并？",
+            "Do you want to proceed with pulling and merging these changes?"
+        ))
+        .with_default(true)
+        .with_help_message(&tr!(
+            "远端会话会合并到本机",
+            "This will merge remote sessions into your local Claude Code history"
+        ))
+        .prompt()
+        .with_context(|| tr!("未能读取确认结果", "Failed to get confirmation"))?;
         if !confirm {
-            println!("\n{}", "Pull cancelled.".yellow());
+            println!("\n{}", tr!("已取消拉取。", "Pull cancelled.").yellow());
             for token in pending_suppression_clears.values() {
                 clear_pending_suppression_after_outcome(
                     maintenance_store.as_ref(),
@@ -825,9 +928,13 @@ pub fn pull_history(
     let mut conflict_baselines: HashMap<String, SessionBaseline> = HashMap::new();
     let snapshot_path = if detector.has_conflicts() {
         println!(
-            "  {} snapshot of {} conflicting files...",
-            "Creating".cyan(),
-            detector.conflict_count()
+            "{}",
+            tr!(
+                "  正在{}快照，包含 {} 个冲突文件...",
+                "  {} snapshot of {} conflicting files...",
+                tr!("创建", "Creating").cyan(),
+                detector.conflict_count()
+            )
         );
         let conflicting_file_paths: Vec<PathBuf> = detector
             .conflicts()
@@ -837,10 +944,15 @@ pub fn pull_history(
         warn_large_files(&conflicting_file_paths);
         let mut snapshot =
             Snapshot::create(OperationType::Pull, conflicting_file_paths.iter(), None)
-                .context("Failed to create snapshot before pull")?;
+                .with_context(|| {
+                    tr!(
+                        "拉取前创建快照失败",
+                        "Failed to create snapshot before pull"
+                    )
+                })?;
         let path = snapshot
             .save_to_disk(None)
-            .context("Failed to save snapshot to disk")?;
+            .with_context(|| tr!("保存快照失败", "Failed to save snapshot to disk"))?;
         for conflict in detector.conflicts() {
             let key = conflict.local_file.to_string_lossy();
             if let Some(bytes) = snapshot.files.remove(key.as_ref()) {
@@ -867,17 +979,28 @@ pub fn pull_history(
         }
         if verbosity != VerbosityLevel::Quiet {
             println!(
-                "  {} Snapshot created: {} ({} files)",
-                "✓".green(),
-                path.file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.display().to_string()),
-                conflicting_file_paths.len()
+                "{}",
+                tr!(
+                    "  {} 已创建快照: {}（{} 个文件）",
+                    "  {} Snapshot created: {} ({} files)",
+                    "✓".green(),
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string()),
+                    conflicting_file_paths.len()
+                )
             );
         }
         Some(path)
     } else {
-        println!("  {} No conflicts - skipping snapshot", "✓".green());
+        println!(
+            "{}",
+            tr!(
+                "  {} 没有冲突，不需要快照",
+                "  {} No conflicts - skipping snapshot",
+                "✓".green()
+            )
+        );
         None
     };
 
@@ -895,15 +1018,26 @@ pub fn pull_history(
 
     if detector.has_conflicts() {
         println!(
-            "  {} {} conflicts detected",
-            "!".yellow(),
-            detector.conflict_count()
+            "{}",
+            tr!(
+                "  {} 发现 {} 个冲突",
+                "  {} {} conflicts detected",
+                "!".yellow(),
+                detector.conflict_count()
+            )
         );
 
         // ============================================================================
         // ATTEMPT SMART MERGE FIRST
         // ============================================================================
-        println!("  {} smart merge...", "Attempting".cyan());
+        println!(
+            "{}",
+            tr!(
+                "  正在{}智能合并...",
+                "  {} smart merge...",
+                tr!("尝试", "Attempting").cyan()
+            )
+        );
 
         let mut smart_merge_success_count = 0;
         let mut smart_merge_failed_conflicts = Vec::new();
@@ -923,9 +1057,13 @@ pub fn pull_history(
                     "snapshot baseline unavailable".to_string(),
                 );
                 println!(
-                    "  {} Skipped {} because its exact local snapshot baseline is unavailable",
-                    "!".yellow(),
-                    conflict.session_id
+                    "{}",
+                    tr!(
+                        "  {} 已跳过 {}: 没有对应的本机快照",
+                        "  {} Skipped {} because its exact local snapshot baseline is unavailable",
+                        "!".yellow(),
+                        conflict.session_id
+                    )
                 );
                 clear_pending_suppression_after_outcome(
                     maintenance_store.as_ref(),
@@ -949,9 +1087,13 @@ pub fn pull_history(
                         error
                     );
                     println!(
-                        "  {} Skipped {} because its local snapshot contains malformed JSONL",
-                        "!".yellow(),
-                        conflict.session_id
+                        "{}",
+                        tr!(
+                            "  {} 已跳过 {}: 本机快照里有损坏的 JSONL",
+                            "  {} Skipped {} because its local snapshot contains malformed JSONL",
+                            "!".yellow(),
+                            conflict.session_id
+                        )
                     );
                     clear_pending_suppression_after_outcome(
                         maintenance_store.as_ref(),
@@ -963,7 +1105,12 @@ pub fn pull_history(
                 }
             };
             let remote_session = ConversationSession::from_file(&conflict.remote_file)
-                .context("Failed to read the remote side of a conflict")?;
+                .with_context(|| {
+                    tr!(
+                        "无法读取冲突的远端会话",
+                        "Failed to read the remote side of a conflict"
+                    )
+                })?;
             let already_failed = smart_merge_failed_conflicts.len();
 
             match conflict.try_smart_merge(&baseline_session, &remote_session) {
@@ -1004,15 +1151,21 @@ pub fn pull_history(
                             completed_sessions.insert(conflict.session_id.clone());
                             incomplete_reasons.remove(&conflict.session_id);
                             println!(
-                                "  {} Smart merged {} by appending {} complete JSONL entr{} ({}/{} UUIDs, durability: {:?})",
+                                "{}", tr!(
+                                "  {} 已智能合并 {}: 追加 {} {}（UUID {}/{}，写入状态 {:?}）",
+                                "  {} Smart merged {} by appending {} {} ({}/{} UUIDs, durability: {:?})",
                                 "✓".green(),
                                 conflict.session_id,
                                 entries_added,
-                                if entries_added == 1 { "y" } else { "ies" },
+                                if entries_added == 1 {
+                                    tr!("条记录", "complete JSONL entry")
+                                } else {
+                                    tr!("条记录", "complete JSONL entries")
+                                },
                                 stats.emitted_uuid_count,
                                 stats.expected_uuid_count,
                                 durability
-                            );
+                            ));
                             clear_pending_suppression_after_outcome(
                                 maintenance_store.as_ref(),
                                 &pending_suppression_clears,
@@ -1039,11 +1192,15 @@ pub fn pull_history(
                             completed_sessions.insert(conflict.session_id.clone());
                             incomplete_reasons.remove(&conflict.session_id);
                             println!(
-                                "  {} Smart merge for {} required no local write ({}/{} UUIDs)",
-                                "✓".green(),
-                                conflict.session_id,
-                                stats.emitted_uuid_count,
-                                stats.expected_uuid_count
+                                "{}",
+                                tr!(
+                                    "  {} {} 智能合并后本机无需改动（UUID {}/{}）",
+                                    "  {} Smart merge for {} required no local write ({}/{} UUIDs)",
+                                    "✓".green(),
+                                    conflict.session_id,
+                                    stats.emitted_uuid_count,
+                                    stats.expected_uuid_count
+                                )
                             );
                             clear_pending_suppression_after_outcome(
                                 maintenance_store.as_ref(),
@@ -1116,25 +1273,37 @@ pub fn pull_history(
         }
 
         println!(
-            "  {} Successfully smart merged {}/{} conflicts",
-            "✓".green(),
-            smart_merge_success_count,
-            detector.conflict_count()
+            "{}",
+            tr!(
+                "  {} 已智能合并 {}/{} 个冲突",
+                "  {} Successfully smart merged {}/{} conflicts",
+                "✓".green(),
+                smart_merge_success_count,
+                detector.conflict_count()
+            )
         );
 
         // If some smart merges failed, handle them with interactive/keep-both resolution
         let renames = if !smart_merge_failed_conflicts.is_empty() {
             println!(
-                "  {} {} conflicts require manual resolution",
-                "!".yellow(),
-                smart_merge_failed_conflicts.len()
+                "{}",
+                tr!(
+                    "  {} {} 个冲突需要另行处理",
+                    "  {} {} conflicts require manual resolution",
+                    "!".yellow(),
+                    smart_merge_failed_conflicts.len()
+                )
             );
 
             let use_interactive = crate::interactive_conflict::is_interactive();
             let resolution_result = if use_interactive {
                 println!(
-                    "\n{} Running in interactive mode for remaining conflicts",
-                    "→".cyan()
+                    "{}",
+                    tr!(
+                        "\n{} 逐个处理剩余冲突",
+                        "\n{} Running in interactive mode for remaining conflicts",
+                        "→".cyan()
+                    )
                 );
                 let baseline_map: HashMap<_, _> = baseline_sessions
                     .iter()
@@ -1151,8 +1320,12 @@ pub fn pull_history(
                 )?
             } else {
                 println!(
-                    "\n{} Using automatic conflict resolution (keep both versions)",
-                    "→".cyan()
+                    "{}",
+                    tr!(
+                        "\n{} 自动处理冲突（两份都保留）",
+                        "\n{} Using automatic conflict resolution (keep both versions)",
+                        "→".cyan()
+                    )
                 );
                 let mut result = crate::interactive_conflict::ResolutionResult::new();
                 result.keep_both = smart_merge_failed_conflicts.clone();
@@ -1209,10 +1382,12 @@ pub fn pull_history(
                             "local session changed during conflict resolution".to_string(),
                         );
                         println!(
-                            "  {} Local session {} changed during conflict resolution; preserved local file",
-                            "!".yellow(),
-                            session_id
-                        );
+                            "{}", tr!(
+                                "  {} 处理冲突时本机会话 {} 有变化，已保留本机文件",
+                                "  {} Local session {} changed during conflict resolution; preserved local file",
+                                "!".yellow(),
+                                session_id
+                            ));
                         SuppressionApplyOutcome::SkippedChanged
                     }
                     crate::interactive_conflict::GuardedApplyOutcome::KeptLocal => {
@@ -1280,18 +1455,32 @@ pub fn pull_history(
         }
 
         println!(
-            "\n{} View details with: {} report",
-            "Hint:".cyan(),
-            BINARY_NAME
+            "{}",
+            tr!(
+                "\n{} 查看详情: {} report",
+                "\n{} View details with: {} report",
+                tr!("提示:", "Hint:").cyan(),
+                BINARY_NAME
+            )
         );
     } else {
-        println!("  {} No conflicts detected", "✓".green());
+        println!(
+            "{}",
+            tr!("  {} 没有冲突", "  {} No conflicts detected", "✓".green())
+        );
     }
 
     // ============================================================================
     // MERGE NON-CONFLICTING SESSIONS
     // ============================================================================
-    println!("  {} non-conflicting sessions...", "Merging".cyan());
+    println!(
+        "{}",
+        tr!(
+            "  正在{}无冲突的会话...",
+            "  {} non-conflicting sessions...",
+            tr!("合并", "Merging").cyan()
+        )
+    );
     let local_map: HashMap<_, _> = local_sessions
         .iter()
         .map(|s| (s.session_id.clone(), s))
@@ -1596,7 +1785,15 @@ pub fn pull_history(
         );
     }
 
-    println!("  {} Merged {} sessions", "✓".green(), merged_count);
+    println!(
+        "{}",
+        tr!(
+            "  {} 已合并 {} 个会话",
+            "  {} Merged {} sessions",
+            "✓".green(),
+            merged_count
+        )
+    );
 
     // Fingerprints are only needed for guarded sessions. The repository lock is still
     // held, so the files are the ones compared above.
@@ -1657,11 +1854,17 @@ pub fn pull_history(
     // ============================================================================
     // DISPLAY SUMMARY TO USER
     // ============================================================================
-    println!("\n{}", "=== Pull Summary ===".bold().cyan());
+    println!(
+        "\n{}",
+        tr!("=== 拉取结果 ===", "=== Pull Summary ===")
+            .bold()
+            .cyan()
+    );
 
     // Show operation statistics
     let conflict_count = detector.conflict_count();
-    let stats_msg = format!(
+    let stats_msg = tr!(
+        "  新增 {}    冲突 {}    未变 {}    暂缓 {}",
         "  {} Added    {} Conflicts    {} Unchanged    {} Deferred",
         format!("{added_count}").green(),
         format!("{conflict_count}").yellow(),
@@ -1671,37 +1874,60 @@ pub fn pull_history(
     println!("{stats_msg}");
     if filter.use_project_name_only && skipped_no_local_match > 0 {
         println!(
-            "  {} Skipped (no local match): {}",
-            "!".yellow(),
-            skipped_no_local_match
+            "{}",
+            tr!(
+                "  {} 已跳过（本机没有对应项目）: {}",
+                "  {} Skipped (no local match): {}",
+                "!".yellow(),
+                skipped_no_local_match
+            )
         );
     }
     if filtered_out > 0 {
         println!(
-            "  {} Skipped (excluded by local filters): {}",
-            "•".dimmed(),
-            filtered_out
+            "{}",
+            tr!(
+                "  {} 已跳过（被本机过滤规则排除）: {}",
+                "  {} Skipped (excluded by local filters): {}",
+                "•".dimmed(),
+                filtered_out
+            )
         );
     }
     if !ambiguous_projects.is_empty() {
         println!(
-            "  {} Skipped (several local projects share the name): {}",
-            "!".yellow(),
-            ambiguous_projects.into_iter().collect::<Vec<_>>().join(", ")
+            "{}",
+            tr!(
+                "  {} 已跳过（本机有多个同名项目）: {}",
+                "  {} Skipped (several local projects share the name): {}",
+                "!".yellow(),
+                ambiguous_projects
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         );
     }
     if skipped_existing_target > 0 {
         println!(
-            "  {} Skipped (existing local target): {}",
-            "!".yellow(),
-            skipped_existing_target
+            "{}",
+            tr!(
+                "  {} 已跳过（本机已有同名文件）: {}",
+                "  {} Skipped (existing local target): {}",
+                "!".yellow(),
+                skipped_existing_target
+            )
         );
     }
     if skipped_changed_count > 0 {
         println!(
-            "  {} Skipped (local session changed or unsafe baseline): {}",
-            "!".yellow(),
-            skipped_changed_count
+            "{}",
+            tr!(
+                "  {} 已跳过（本机会话有变化，或快照不可用）: {}",
+                "  {} Skipped (local session changed or unsafe baseline): {}",
+                "!".yellow(),
+                skipped_changed_count
+            )
         );
     }
     println!();
@@ -1725,20 +1951,24 @@ pub fn pull_history(
 
     // Display conversations grouped by project
     if !by_project.is_empty() {
-        println!("{}", "Affected Conversations:".bold());
+        println!("{}", tr!("涉及的会话:", "Affected Conversations:").bold());
 
         let mut projects: Vec<_> = by_project.keys().collect();
         projects.sort();
 
         for project in projects {
             let conversations = &by_project[project];
-            println!("\n  {} {}/", "Project:".bold(), project.cyan());
+            println!(
+                "\n  {} {}/",
+                tr!("项目:", "Project:").bold(),
+                project.cyan()
+            );
 
             for conv in conversations.iter().take(MAX_CONVERSATIONS_TO_DISPLAY) {
                 let operation_str = match conv.operation {
-                    SyncOperation::Added => "ADD".green(),
-                    SyncOperation::Modified => "MOD".cyan(),
-                    SyncOperation::Conflict => "CONFLICT".yellow(),
+                    SyncOperation::Added => tr!("新增", "ADD").green(),
+                    SyncOperation::Modified => tr!("修改", "MOD").cyan(),
+                    SyncOperation::Conflict => tr!("冲突", "CONFLICT").yellow(),
                     SyncOperation::Unchanged => "---".dimmed(),
                 };
 
@@ -1749,28 +1979,37 @@ pub fn pull_history(
                         // Extract just the date portion for compact display
                         t.split('T').next()
                     })
-                    .unwrap_or("unknown");
+                    .map(str::to_string)
+                    .unwrap_or_else(|| tr!("未知", "unknown"));
 
                 println!(
-                    "    {} {} ({}msg, {})",
-                    operation_str,
-                    conv.project_path,
-                    conv.message_count,
-                    timestamp_str.dimmed()
+                    "{}",
+                    tr!(
+                        "    {} {}（{} 条消息，{}）",
+                        "    {} {} ({}msg, {})",
+                        operation_str,
+                        conv.project_path,
+                        conv.message_count,
+                        timestamp_str.dimmed()
+                    )
                 );
             }
 
             if conversations.len() > MAX_CONVERSATIONS_TO_DISPLAY {
                 println!(
-                    "    {} ... and {} more conversations",
-                    "...".dimmed(),
-                    conversations.len() - MAX_CONVERSATIONS_TO_DISPLAY
+                    "{}",
+                    tr!(
+                        "    {} 还有 {} 个会话",
+                        "    {} ... and {} more conversations",
+                        "...".dimmed(),
+                        conversations.len() - MAX_CONVERSATIONS_TO_DISPLAY
+                    )
                 );
             }
         }
     }
 
-    println!("\n{}", "Pull complete!".green().bold());
+    println!("\n{}", tr!("拉取完成", "Pull complete!").green().bold());
 
     // Clean up old snapshots automatically
     if let Err(e) = crate::undo::cleanup_old_snapshots(None, false) {
@@ -1781,7 +2020,14 @@ pub fn pull_history(
     // SYNC AUTO MEMORY DIRECTORIES
     // ============================================================================
     if filter.auto_memory.enabled {
-        println!("  {} auto memory directories...", "Syncing".cyan());
+        println!(
+            "{}",
+            tr!(
+                "  正在{}自动记忆目录...",
+                "  {} auto memory directories...",
+                tr!("同步", "Syncing").cyan()
+            )
+        );
 
         let mut versions = MemoryVersions::load(repo.as_ref(), &filter.sync_subdirectory)?;
         let pulled = sync_auto_memory_from_remote(
@@ -1794,14 +2040,24 @@ pub fn pull_history(
         )?;
         versions.save()?;
         for path in &pulled.merged {
-            println!("  {} {} 在两台设备上都改过，已合并", "✓".green(), path.display());
+            println!(
+                "{}",
+                tr!(
+                    "  {} {} 在两台设备上都改过，已合并",
+                    "  {} {} was edited on two devices and has been merged",
+                    "✓".green(),
+                    path.display()
+                )
+            );
         }
         for path in &pulled.conflicts {
             println!(
-                "  {} {} 在两台设备上改了同一处，保留本机版本；另一份可在同步仓库的 git 历史里找到",
-                "!".yellow(),
-                path.display()
-            );
+                "{}", tr!(
+                    "  {} {} 在两台设备上改了同一处，保留本机版本；另一份可在同步仓库的 git 历史里找到",
+                    "  {} {} was edited in the same place on two devices; kept the local version, the other one is in the git history of the sync repository",
+                    "!".yellow(),
+                    path.display()
+                ));
         }
         if verbosity == VerbosityLevel::Verbose {
             for project_name in &pulled.projects {
@@ -1812,9 +2068,13 @@ pub fn pull_history(
 
         if verbosity != VerbosityLevel::Quiet {
             println!(
-                "  {} Synced {} memory directories",
-                "✓".green(),
-                synced_count
+                "{}",
+                tr!(
+                    "  {} 已同步 {} 个记忆目录",
+                    "  {} Synced {} memory directories",
+                    "✓".green(),
+                    synced_count
+                )
             );
         }
     }

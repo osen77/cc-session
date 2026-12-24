@@ -130,6 +130,7 @@ RUST_LOG=error ccs session list
 | `ccs session overview --since 7d` | 查看最近项目会话概览 |
 | `ccs session restore` | 恢复本地回收或同步仓库中的会话 |
 | `ccs session maintain` | 配置、预演或执行测试会话维护 |
+| `ccs config --language en` | 界面切换为英文（默认中文，`zh` 切回） |
 | `ccs config-sync push` | 推送配置到远程 |
 | `ccs config-sync apply <device>` | 应用其他设备配置 |
 | `ccs update` | 更新到最新版本 |

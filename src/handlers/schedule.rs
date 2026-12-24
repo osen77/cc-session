@@ -13,6 +13,7 @@ use crate::config::ConfigManager;
 use crate::path_security::{
     prepare_regular_file_destination, safe_join_within_root, validate_directory_root,
 };
+use crate::tr;
 
 pub const SCHEDULE_LABEL: &str = "com.claude-code-sync.scheduled-push";
 const MAX_RESULT_MESSAGE_BYTES: usize = 4096;
@@ -35,7 +36,10 @@ impl ScheduleRule {
                         .iter()
                         .all(u8::is_ascii_digit)
                 {
-                    bail!("daily time must be exactly HH:MM in 24-hour local time");
+                    bail!(tr!(
+                        "每天的推送时间要写成 HH:MM（24 小时制，本地时间）",
+                        "daily time must be exactly HH:MM in 24-hour local time"
+                    ));
                 }
                 Self::Daily {
                     hour: time[..2].parse()?,
@@ -44,13 +48,21 @@ impl ScheduleRule {
             }
             (None, Some(hours)) => {
                 if hours.is_empty() || !hours.bytes().all(|byte| byte.is_ascii_digit()) {
-                    bail!("every-hours must be a positive integer");
+                    bail!(tr!(
+                        "--every-hours 需要填正整数",
+                        "every-hours must be a positive integer"
+                    ));
                 }
                 Self::EveryHours {
-                    hours: hours.parse().context("every-hours is too large")?,
+                    hours: hours.parse().with_context(|| {
+                        tr!("--every-hours 数字太大", "every-hours is too large")
+                    })?,
                 }
             }
-            _ => bail!("specify exactly one of --daily HH:MM or --every-hours N"),
+            _ => bail!(tr!(
+                "--daily HH:MM 和 --every-hours N 要且只能填一个",
+                "specify exactly one of --daily HH:MM or --every-hours N"
+            )),
         };
         rule.validate()?;
         Ok(rule)
@@ -60,16 +72,19 @@ impl ScheduleRule {
         match self {
             Self::Daily { hour, minute } if *hour < 24 && *minute < 60 => Ok(()),
             Self::EveryHours { hours } if *hours > 0 => {
-                let seconds = hours
-                    .checked_mul(3600)
-                    .context("every-hours seconds overflow")?;
+                let seconds = hours.checked_mul(3600).with_context(|| {
+                    tr!("--every-hours 数字太大", "every-hours seconds overflow")
+                })?;
                 // launchd's StartInterval is a signed 32-bit interval in seconds.
                 if seconds > i32::MAX as u64 {
-                    bail!("every-hours exceeds launchd's interval limit");
+                    bail!(tr!(
+                        "--every-hours 超过了 launchd 允许的间隔",
+                        "every-hours exceeds launchd's interval limit"
+                    ));
                 }
                 Ok(())
             }
-            _ => bail!("invalid schedule rule"),
+            _ => bail!(tr!("推送时间无效", "invalid schedule rule")),
         }
     }
 }
@@ -77,8 +92,16 @@ impl ScheduleRule {
 impl std::fmt::Display for ScheduleRule {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Daily { hour, minute } => write!(formatter, "daily {hour:02}:{minute:02}"),
-            Self::EveryHours { hours } => write!(formatter, "every {hours} hours"),
+            Self::Daily { hour, minute } => write!(
+                formatter,
+                "{}",
+                tr!("每天 {hour:02}:{minute:02}", "daily {hour:02}:{minute:02}")
+            ),
+            Self::EveryHours { hours } => write!(
+                formatter,
+                "{}",
+                tr!("每 {hours} 小时", "every {hours} hours")
+            ),
         }
     }
 }
@@ -98,6 +121,18 @@ pub enum ScheduledOutcome {
     NoChanges,
     LockBusy,
     Error,
+}
+
+impl ScheduledOutcome {
+    fn label(self) -> String {
+        match self {
+            Self::Running => tr!("进行中", "Running"),
+            Self::Success => tr!("成功", "Success"),
+            Self::NoChanges => tr!("没有变化", "NoChanges"),
+            Self::LockBusy => tr!("另一个同步正在进行，已跳过", "LockBusy"),
+            Self::Error => tr!("失败", "Error"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,12 +298,18 @@ impl ScheduleManager {
 
     pub fn set_enabled(&self, enabled: bool, runner: &mut impl LaunchctlRunner) -> Result<()> {
         if enabled && !self.supported {
-            bail!("system scheduling is currently supported only on macOS");
+            bail!(tr!(
+                "定时推送目前只支持 macOS",
+                "system scheduling is currently supported only on macOS"
+            ));
         }
         let _lock = self.lock()?;
         let Some(mut config) = self.load()? else {
             if enabled {
-                bail!("configure a rule with schedule set first");
+                bail!(tr!(
+                    "还没有设置推送时间，先运行 ccs schedule set",
+                    "configure a rule with schedule set first"
+                ));
             }
             return Ok(());
         };
@@ -284,7 +325,10 @@ impl ScheduleManager {
 
     fn apply(&self, config: ScheduleConfig, runner: &mut impl LaunchctlRunner) -> Result<()> {
         if config.enabled && !self.supported {
-            bail!("system scheduling is currently supported only on macOS");
+            bail!(tr!(
+                "定时推送目前只支持 macOS",
+                "system scheduling is currently supported only on macOS"
+            ));
         }
         let config_path =
             prepare_regular_file_destination(&self.config_dir, Path::new("schedule.json"))?;
@@ -376,13 +420,15 @@ impl ScheduleManager {
                 Ok(())
             })();
             if let Err(rollback_error) = rollback {
-                bail!(
+                bail!(tr!(
+                    "定时设置更新失败: {error:#}；恢复原设置也失败: {rollback_error:#}",
                     "schedule update failed: {error:#}; rollback also failed: {rollback_error:#}"
-                );
+                ));
             }
-            return Err(
-                error.context("schedule update failed; previous configuration and task restored")
-            );
+            return Err(error.context(tr!(
+                "定时设置更新失败，已恢复原来的设置",
+                "schedule update failed; previous configuration and task restored"
+            )));
         }
         Ok(())
     }
@@ -495,56 +541,98 @@ pub fn show() -> Result<()> {
     let config = manager.load()?;
     match config {
         Some(config) => {
-            println!("Rule: {}", config.rule);
+            println!("{}", tr!("推送时间: {}", "Rule: {}", config.rule));
             println!(
-                "Configured: {}",
-                if config.enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
+                "{}",
+                tr!(
+                    "定时推送: {}",
+                    "Configured: {}",
+                    if config.enabled {
+                        tr!("已启用", "enabled")
+                    } else {
+                        tr!("已停用", "disabled")
+                    }
+                )
             );
         }
-        None => println!("Schedule: not configured (disabled)"),
+        None => println!(
+            "{}",
+            tr!("定时推送: 未设置", "Schedule: not configured (disabled)")
+        ),
     }
-    println!("Local timezone: {}", Local::now().format("%Z (UTC%:z)"));
+    println!(
+        "{}",
+        tr!(
+            "本地时区: {}",
+            "Local timezone: {}",
+            Local::now().format("%Z (UTC%:z)")
+        )
+    );
     if manager.supported {
         println!(
-            "LaunchAgent: {}",
-            if SystemLaunchctl.is_loaded(&manager.service())? {
-                "loaded"
-            } else {
-                "not loaded"
-            }
+            "{}",
+            tr!(
+                "LaunchAgent: {}",
+                "LaunchAgent: {}",
+                if SystemLaunchctl.is_loaded(&manager.service())? {
+                    tr!("已加载", "loaded")
+                } else {
+                    tr!("未加载", "not loaded")
+                }
+            )
         );
     } else {
-        println!("System scheduling: unsupported on this platform");
+        println!(
+            "{}",
+            tr!(
+                "定时推送: 当前系统不支持",
+                "System scheduling: unsupported on this platform"
+            )
+        );
     }
     let result: Option<ScheduledResult> =
         read_json_optional(&manager.config_dir.join("schedule-result.json"))?;
     if let Some(result) = result {
         println!(
-            "Last attempt: {}",
-            result.attempted_at.with_timezone(&Local)
+            "{}",
+            tr!(
+                "最近一次运行: {}",
+                "Last attempt: {}",
+                result.attempted_at.with_timezone(&Local)
+            )
         );
         println!(
-            "Last result: {:?} ({})",
-            result.outcome,
-            result.recorded_at.with_timezone(&Local)
+            "{}",
+            tr!(
+                "最近结果: {}（{}）",
+                "Last result: {} ({})",
+                result.outcome.label(),
+                result.recorded_at.with_timezone(&Local)
+            )
         );
         if let Some(active) = result.active_attempted_at {
             println!(
-                "Active push attempt started: {} (no completion recorded)",
-                active.with_timezone(&Local)
+                "{}",
+                tr!(
+                    "正在推送，开始于 {}（尚无完成记录）",
+                    "Active push attempt started: {} (no completion recorded)",
+                    active.with_timezone(&Local)
+                )
             );
         }
         if let Some(message) = result.message {
-            println!("Details: {message}");
+            println!("{}", tr!("详情: {message}", "Details: {message}"));
         }
     } else {
-        println!("Last result: none");
+        println!("{}", tr!("最近结果: 无", "Last result: none"));
     }
-    println!("Uses system local time; does not wake the computer or replay every missed interval.");
+    println!(
+        "{}",
+        tr!(
+            "按系统本地时间运行；不会唤醒电脑，错过的时间不会逐次补推。",
+            "Uses system local time; does not wake the computer or replay every missed interval."
+        )
+    );
     Ok(())
 }
 

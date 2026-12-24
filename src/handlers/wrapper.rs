@@ -7,6 +7,8 @@ use anyhow::{Context, Result};
 use colored::Colorize;
 use std::path::PathBuf;
 
+use crate::tr;
+
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
@@ -72,7 +74,7 @@ fn get_install_dir() -> Result<PathBuf> {
     std::env::current_exe()?
         .parent()
         .map(|p| p.to_path_buf())
-        .context("Cannot determine install directory")
+        .with_context(|| tr!("找不到安装目录", "Cannot determine install directory"))
 }
 
 /// Get the wrapper script path for Unix systems
@@ -95,10 +97,22 @@ fn get_windows_ps1_wrapper_path() -> Result<PathBuf> {
 
 /// Install wrapper script(s)
 pub fn handle_wrapper_install(force: bool) -> Result<PathBuf> {
-    println!("{}", "Creating wrapper script(s)...".cyan().bold());
+    println!(
+        "{}",
+        tr!("正在创建包装脚本...", "Creating wrapper script(s)...")
+            .cyan()
+            .bold()
+    );
 
     let install_dir = get_install_dir()?;
-    println!("Install directory: {}", install_dir.display());
+    println!(
+        "{}",
+        tr!(
+            "安装目录: {}",
+            "Install directory: {}",
+            install_dir.display()
+        )
+    );
 
     #[cfg(unix)]
     {
@@ -120,11 +134,18 @@ pub fn handle_wrapper_install(force: bool) -> Result<PathBuf> {
 fn install_unix_wrapper(wrapper_path: &PathBuf, force: bool) -> Result<()> {
     if wrapper_path.exists() && !force {
         println!(
-            "  {} Wrapper already exists: {}",
-            "!".yellow(),
-            wrapper_path.display()
+            "{}",
+            tr!(
+                "  {} 包装脚本已存在: {}",
+                "  {} Wrapper already exists: {}",
+                "!".yellow(),
+                wrapper_path.display()
+            )
         );
-        println!("  Use '--force' to overwrite.");
+        println!(
+            "{}",
+            tr!("  加 '--force' 覆盖。", "  Use '--force' to overwrite.")
+        );
         return Ok(());
     }
 
@@ -135,7 +156,15 @@ fn install_unix_wrapper(wrapper_path: &PathBuf, force: bool) -> Result<()> {
     perms.set_mode(0o755);
     std::fs::set_permissions(wrapper_path, perms)?;
 
-    println!("  {} Created: {}", "✓".green(), wrapper_path.display());
+    println!(
+        "{}",
+        tr!(
+            "  {} 已创建: {}",
+            "  {} Created: {}",
+            "✓".green(),
+            wrapper_path.display()
+        )
+    );
 
     Ok(())
 }
@@ -145,29 +174,59 @@ fn install_windows_wrappers(bat_path: &PathBuf, ps1_path: &PathBuf, force: bool)
     // Install .bat wrapper
     if bat_path.exists() && !force {
         println!(
-            "  {} Batch wrapper already exists: {}",
-            "!".yellow(),
-            bat_path.display()
+            "{}",
+            tr!(
+                "  {} 批处理包装脚本已存在: {}",
+                "  {} Batch wrapper already exists: {}",
+                "!".yellow(),
+                bat_path.display()
+            )
         );
     } else {
         std::fs::write(bat_path, WINDOWS_BAT_WRAPPER_SCRIPT)?;
-        println!("  {} Created: {}", "✓".green(), bat_path.display());
+        println!(
+            "{}",
+            tr!(
+                "  {} 已创建: {}",
+                "  {} Created: {}",
+                "✓".green(),
+                bat_path.display()
+            )
+        );
     }
 
     // Install .ps1 wrapper
     if ps1_path.exists() && !force {
         println!(
-            "  {} PowerShell wrapper already exists: {}",
-            "!".yellow(),
-            ps1_path.display()
+            "{}",
+            tr!(
+                "  {} PowerShell 包装脚本已存在: {}",
+                "  {} PowerShell wrapper already exists: {}",
+                "!".yellow(),
+                ps1_path.display()
+            )
         );
     } else {
         std::fs::write(ps1_path, WINDOWS_PS1_WRAPPER_SCRIPT)?;
-        println!("  {} Created: {}", "✓".green(), ps1_path.display());
+        println!(
+            "{}",
+            tr!(
+                "  {} 已创建: {}",
+                "  {} Created: {}",
+                "✓".green(),
+                ps1_path.display()
+            )
+        );
     }
 
     if !force && (bat_path.exists() || ps1_path.exists()) {
-        println!("  Use '--force' to overwrite existing files.");
+        println!(
+            "{}",
+            tr!(
+                "  加 '--force' 覆盖已有文件。",
+                "  Use '--force' to overwrite existing files."
+            )
+        );
     }
 
     Ok(())
@@ -175,7 +234,12 @@ fn install_windows_wrappers(bat_path: &PathBuf, ps1_path: &PathBuf, force: bool)
 
 /// Uninstall wrapper script(s)
 pub fn handle_wrapper_uninstall() -> Result<()> {
-    println!("{}", "Removing wrapper script(s)...".cyan().bold());
+    println!(
+        "{}",
+        tr!("正在移除包装脚本...", "Removing wrapper script(s)...")
+            .cyan()
+            .bold()
+    );
 
     let mut removed = false;
 
@@ -184,7 +248,15 @@ pub fn handle_wrapper_uninstall() -> Result<()> {
         let wrapper_path = get_unix_wrapper_path()?;
         if wrapper_path.exists() {
             std::fs::remove_file(&wrapper_path)?;
-            println!("  {} Removed: {}", "✓".green(), wrapper_path.display());
+            println!(
+                "{}",
+                tr!(
+                    "  {} 已移除: {}",
+                    "  {} Removed: {}",
+                    "✓".green(),
+                    wrapper_path.display()
+                )
+            );
             removed = true;
         }
     }
@@ -196,19 +268,38 @@ pub fn handle_wrapper_uninstall() -> Result<()> {
 
         if bat_path.exists() {
             std::fs::remove_file(&bat_path)?;
-            println!("  {} Removed: {}", "✓".green(), bat_path.display());
+            println!(
+                "{}",
+                tr!(
+                    "  {} 已移除: {}",
+                    "  {} Removed: {}",
+                    "✓".green(),
+                    bat_path.display()
+                )
+            );
             removed = true;
         }
 
         if ps1_path.exists() {
             std::fs::remove_file(&ps1_path)?;
-            println!("  {} Removed: {}", "✓".green(), ps1_path.display());
+            println!(
+                "{}",
+                tr!(
+                    "  {} 已移除: {}",
+                    "  {} Removed: {}",
+                    "✓".green(),
+                    ps1_path.display()
+                )
+            );
             removed = true;
         }
     }
 
     if !removed {
-        println!("{}", "No wrapper scripts found to remove.".yellow());
+        println!(
+            "{}",
+            tr!("没有找到包装脚本。", "No wrapper scripts found to remove.").yellow()
+        );
     }
 
     Ok(())
@@ -216,30 +307,63 @@ pub fn handle_wrapper_uninstall() -> Result<()> {
 
 /// Show wrapper script status
 pub fn handle_wrapper_show() -> Result<()> {
-    println!("{}", "Wrapper Script Status".cyan().bold());
+    println!(
+        "{}",
+        tr!("包装脚本状态", "Wrapper Script Status").cyan().bold()
+    );
 
     let install_dir = get_install_dir()?;
-    println!("Install directory: {}", install_dir.display());
+    println!(
+        "{}",
+        tr!(
+            "安装目录: {}",
+            "Install directory: {}",
+            install_dir.display()
+        )
+    );
     println!();
 
     #[cfg(unix)]
     {
         let wrapper_path = get_unix_wrapper_path()?;
         if wrapper_path.exists() {
-            println!("{}", "Wrapper script: INSTALLED".green());
-            println!("  Path: {}", wrapper_path.display().to_string().cyan());
+            println!(
+                "{}",
+                tr!("包装脚本: 已安装", "Wrapper script: INSTALLED").green()
+            );
+            println!(
+                "{}",
+                tr!(
+                    "  路径: {}",
+                    "  Path: {}",
+                    wrapper_path.display().to_string().cyan()
+                )
+            );
             println!();
-            println!("Usage:");
+            println!("{}", tr!("用法:", "Usage:"));
             println!("  {} [args]", "claude-sync".cyan());
             println!();
-            println!("Or add an alias to your shell profile:");
+            println!(
+                "{}",
+                tr!(
+                    "或在 shell 配置文件里加别名:",
+                    "Or add an alias to your shell profile:"
+                )
+            );
             println!("  alias claude='{}'", wrapper_path.display());
         } else {
-            println!("{}", "Wrapper script: NOT installed".yellow());
+            println!(
+                "{}",
+                tr!("包装脚本: 未安装", "Wrapper script: NOT installed").yellow()
+            );
             println!();
             println!(
-                "Run '{}' to create the wrapper.",
-                "ccs wrapper install".cyan()
+                "{}",
+                tr!(
+                    "运行 '{}' 创建。",
+                    "Run '{}' to create the wrapper.",
+                    "ccs wrapper install".cyan()
+                )
             );
         }
     }
@@ -253,15 +377,25 @@ pub fn handle_wrapper_show() -> Result<()> {
         let ps1_exists = ps1_path.exists();
 
         if bat_exists || ps1_exists {
-            println!("{}", "Wrapper scripts: INSTALLED".green());
+            println!(
+                "{}",
+                tr!("包装脚本: 已安装", "Wrapper scripts: INSTALLED").green()
+            );
             if bat_exists {
-                println!("  Batch: {}", bat_path.display().to_string().cyan());
+                println!(
+                    "{}",
+                    tr!(
+                        "  批处理: {}",
+                        "  Batch: {}",
+                        bat_path.display().to_string().cyan()
+                    )
+                );
             }
             if ps1_exists {
                 println!("  PowerShell: {}", ps1_path.display().to_string().cyan());
             }
             println!();
-            println!("Usage:");
+            println!("{}", tr!("用法:", "Usage:"));
             if bat_exists {
                 println!("  {} [args]", "claude-sync".cyan());
             }
@@ -269,11 +403,18 @@ pub fn handle_wrapper_show() -> Result<()> {
                 println!("  {} [args]", ".\\claude-sync.ps1".cyan());
             }
         } else {
-            println!("{}", "Wrapper scripts: NOT installed".yellow());
+            println!(
+                "{}",
+                tr!("包装脚本: 未安装", "Wrapper scripts: NOT installed").yellow()
+            );
             println!();
             println!(
-                "Run '{}' to create the wrappers.",
-                "ccs wrapper install".cyan()
+                "{}",
+                tr!(
+                    "运行 '{}' 创建。",
+                    "Run '{}' to create the wrappers.",
+                    "ccs wrapper install".cyan()
+                )
             );
         }
     }

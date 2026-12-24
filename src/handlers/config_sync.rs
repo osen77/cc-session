@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use super::platform_filter::{has_platform_blocks, merge_claude_md, Platform};
 use crate::scm;
 use crate::sync::SyncState;
+use crate::tr;
 use crate::BINARY_NAME;
 
 // Re-export ConfigSyncSettings from filter module
@@ -64,8 +65,13 @@ pub fn push_config_files(settings: &ConfigSyncSettings) -> Result<Vec<String>> {
     let target_dir = device_config_dir(&sync_repo, &device_name);
 
     // Create target directory
-    fs::create_dir_all(&target_dir)
-        .with_context(|| format!("Failed to create config dir: {}", target_dir.display()))?;
+    fs::create_dir_all(&target_dir).with_context(|| {
+        tr!(
+            "创建配置目录失败: {}",
+            "Failed to create config dir: {}",
+            target_dir.display()
+        )
+    })?;
 
     let mut synced_files = Vec::new();
 
@@ -161,7 +167,7 @@ pub fn handle_config_push(settings: &ConfigSyncSettings) -> Result<()> {
     // not interleave with another process staging or rebasing it.
     let Some(_repo_lock) = crate::sync::repo_lock::RepoLock::acquire_or_report(
         &sync_state.sync_repo_path,
-        "配置推送",
+        &tr!("配置推送", "config push"),
         crate::VerbosityLevel::Normal,
     )?
     else {
@@ -189,15 +195,22 @@ pub fn handle_config_push(settings: &ConfigSyncSettings) -> Result<()> {
                 repo.push("origin", &branch)?;
             }
 
-            println!("{}", "✓ 配置已推送".green());
+            println!("{}", tr!("✓ 配置已推送", "✓ Config pushed").green());
             for file in &synced_files {
                 println!("  - {}", file);
             }
         } else {
-            println!("{}", "配置无变化".dimmed());
+            println!("{}", tr!("配置无变化", "No config changes").dimmed());
         }
     } else {
-        println!("{}", "⚠️  没有找到可同步的配置文件".yellow());
+        println!(
+            "{}",
+            tr!(
+                "⚠️  没有找到可同步的配置文件",
+                "⚠️  No config files to sync"
+            )
+            .yellow()
+        );
     }
 
     Ok(())
@@ -209,17 +222,27 @@ pub fn handle_config_list() -> Result<()> {
     let configs = configs_dir(&sync_state.sync_repo_path);
 
     if !configs.exists() {
-        println!("{}", "没有找到配置同步目录".yellow());
         println!(
-            "运行 {} 推送当前设备配置",
-            format!("{} config push", BINARY_NAME).cyan()
+            "{}",
+            tr!("没有找到配置同步目录", "No synced configs found").yellow()
+        );
+        println!(
+            "{}",
+            tr!(
+                "运行 {} 推送本机配置",
+                "Run {} to push this device's config",
+                format!("{} config-sync push", BINARY_NAME).cyan()
+            )
         );
         return Ok(());
     }
 
     let current_device = ConfigSyncSettings::default().get_device_name();
 
-    println!("{}", "可用的设备配置:".bold());
+    println!(
+        "{}",
+        tr!("各设备的配置:", "Available device configs:").bold()
+    );
     println!();
 
     let mut found_any = false;
@@ -244,14 +267,20 @@ pub fn handle_config_list() -> Result<()> {
 
         // Display device
         if device_name == current_device {
-            println!("  {} (当前设备)", device_name.green());
+            println!(
+                "{}",
+                tr!("  {} (本机)", "  {} (this device)", device_name.green())
+            );
         } else {
             println!("  {}", device_name.cyan());
         }
 
         if let Some(info) = sync_info {
-            println!("    平台: {}", info.platform);
-            println!("    最后同步: {}", info.last_sync);
+            println!("{}", tr!("    平台: {}", "    Platform: {}", info.platform));
+            println!(
+                "{}",
+                tr!("    最后同步: {}", "    Last sync: {}", info.last_sync)
+            );
         }
 
         // Show available files
@@ -273,17 +302,31 @@ pub fn handle_config_list() -> Result<()> {
         }
 
         if !available.is_empty() {
-            println!("    文件: {}", available.join(", ").dimmed());
+            println!(
+                "{}",
+                tr!(
+                    "    文件: {}",
+                    "    Files: {}",
+                    available.join(", ").dimmed()
+                )
+            );
         }
         println!();
     }
 
     if !found_any {
-        println!("{}", "  没有找到设备配置".dimmed());
+        println!(
+            "{}",
+            tr!("  没有找到设备配置", "  No device configs found").dimmed()
+        );
         println!();
         println!(
-            "运行 {} 推送当前设备配置",
-            format!("{} config push", BINARY_NAME).cyan()
+            "{}",
+            tr!(
+                "运行 {} 推送本机配置",
+                "Run {} to push this device's config",
+                format!("{} config-sync push", BINARY_NAME).cyan()
+            )
         );
     }
 
@@ -300,18 +343,27 @@ pub fn handle_config_apply(
     let source_dir = device_config_dir(&sync_state.sync_repo_path, source_device);
 
     if !source_dir.exists() {
-        return Err(anyhow::anyhow!(
-            "设备配置不存在: {}\n运行 `{} config list` 查看可用配置",
+        return Err(anyhow::anyhow!(tr!(
+            "没有这台设备的配置: {}\n运行 `{} config-sync list` 查看可用配置",
+            "No config for device: {}\nRun `{} config-sync list` to see what is available",
             source_device,
             BINARY_NAME
-        ));
+        )));
     }
 
     let claude = claude_dir()?;
     let current_platform = Platform::current();
     let mut applied_files = Vec::new();
 
-    println!("{}", format!("从 {} 应用配置...", source_device).cyan());
+    println!(
+        "{}",
+        tr!(
+            "正在应用 {} 的配置...",
+            "Applying config from {}...",
+            source_device
+        )
+        .cyan()
+    );
 
     // Apply settings.json
     if settings.sync_settings {
@@ -329,7 +381,14 @@ pub fn handle_config_apply(
             if target_settings.exists() {
                 let backup = claude.join("settings.json.backup");
                 fs::copy(&target_settings, &backup)?;
-                println!("  {} 已备份到 settings.json.backup", "ℹ".blue());
+                println!(
+                    "{}",
+                    tr!(
+                        "  {} 已备份到 settings.json.backup",
+                        "  {} Backed up to settings.json.backup",
+                        "ℹ".blue()
+                    )
+                );
             }
 
             if with_hooks {
@@ -365,9 +424,9 @@ pub fn handle_config_apply(
                 "{} ({})",
                 "settings.json",
                 if with_hooks {
-                    "含 hooks"
+                    tr!("含 hooks", "with hooks")
                 } else {
-                    "保留本地 hooks"
+                    tr!("保留本机 hooks", "local hooks kept")
                 }
             ));
         }
@@ -399,9 +458,13 @@ pub fn handle_config_apply(
             {
                 let merged = merge_claude_md(&source_content, &target_content, current_platform);
                 println!(
-                    "  {} 已合并 CLAUDE.md（保留本地 {} 平台内容）",
-                    "ℹ".blue(),
-                    current_platform
+                    "{}",
+                    tr!(
+                        "  {} 已合并 CLAUDE.md（保留本机的 {} 平台内容）",
+                        "  {} Merged CLAUDE.md (local {} section kept)",
+                        "ℹ".blue(),
+                        current_platform
+                    )
                 );
                 merged
             } else {
@@ -441,10 +504,26 @@ pub fn handle_config_apply(
             println!();
             println!(
                 "{}",
-                "⚠️  Hooks 已应用，请检查以下路径是否适用于本设备:".yellow()
+                tr!(
+                    "⚠️  hooks 已应用，请检查这些路径在本机是否可用:",
+                    "⚠️  Hooks applied; check that these paths work on this device:"
+                )
+                .yellow()
             );
-            println!("    - ~/.claude/hooks/ 中的脚本内容");
-            println!("    - settings.json 中的 hooks 命令路径");
+            println!(
+                "{}",
+                tr!(
+                    "    - ~/.claude/hooks/ 中的脚本内容",
+                    "    - Scripts in ~/.claude/hooks/"
+                )
+            );
+            println!(
+                "{}",
+                tr!(
+                    "    - settings.json 中的 hooks 命令路径",
+                    "    - Hook command paths in settings.json"
+                )
+            );
         }
     }
 
@@ -455,7 +534,10 @@ pub fn handle_config_apply(
         if let Ok(skills_list) = serde_json::from_str::<SkillsList>(&content) {
             if !skills_list.skills.is_empty() {
                 println!();
-                println!("{}", "Skills 安装命令:".cyan());
+                println!(
+                    "{}",
+                    tr!("安装 skills 的命令:", "Commands to install skills:").cyan()
+                );
                 for url in skills_list.skills.values() {
                     println!("  claude skill install {}", url);
                 }
@@ -471,7 +553,10 @@ pub fn handle_config_apply(
                 if let Some(plugins) = json.get("plugins").and_then(|p| p.as_object()) {
                     if !plugins.is_empty() {
                         println!();
-                        println!("{}", "Plugins 安装命令:".cyan());
+                        println!(
+                            "{}",
+                            tr!("安装 plugins 的命令:", "Commands to install plugins:").cyan()
+                        );
                         for name in plugins.keys() {
                             println!("  claude plugin install {}", name);
                         }
@@ -483,14 +568,24 @@ pub fn handle_config_apply(
 
     println!();
     if !applied_files.is_empty() {
-        println!("{}", "✓ 配置已应用".green());
+        println!("{}", tr!("✓ 配置已应用", "✓ Config applied").green());
         for file in &applied_files {
             println!("  - {}", file);
         }
         println!();
-        println!("{}", "请重启 Claude Code 使配置生效".cyan());
+        println!(
+            "{}",
+            tr!(
+                "重启 Claude Code 后生效",
+                "Restart Claude Code for the config to take effect"
+            )
+            .cyan()
+        );
     } else {
-        println!("{}", "没有应用任何配置".yellow());
+        println!(
+            "{}",
+            tr!("没有应用任何配置", "No config was applied").yellow()
+        );
     }
 
     Ok(())
@@ -501,15 +596,25 @@ pub fn handle_config_status(settings: &ConfigSyncSettings) -> Result<()> {
     let device_name = settings.get_device_name();
     let claude = claude_dir()?;
 
-    println!("{}", "配置同步状态".bold());
+    println!("{}", tr!("配置同步状态", "Config Sync Status").bold());
     println!("{}", "━".repeat(40));
     println!();
 
-    println!("设备名称: {}", device_name.cyan());
-    println!("平台: {}", Platform::current().to_string().cyan());
+    println!(
+        "{}",
+        tr!("设备名称: {}", "Device name: {}", device_name.cyan())
+    );
+    println!(
+        "{}",
+        tr!(
+            "平台: {}",
+            "Platform: {}",
+            Platform::current().to_string().cyan()
+        )
+    );
     println!();
 
-    println!("{}", "本地配置文件:".bold());
+    println!("{}", tr!("本机配置文件:", "Local config files:").bold());
     let files = [
         ("settings.json", claude.join("settings.json")),
         ("CLAUDE.md", claude.join("CLAUDE.md")),
@@ -532,51 +637,74 @@ pub fn handle_config_status(settings: &ConfigSyncSettings) -> Result<()> {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
             .count();
-        println!("  {} skills: {} 个", "✓".green(), count);
+        println!(
+            "{}",
+            tr!("  {} skills: {} 个", "  {} skills: {}", "✓".green(), count)
+        );
     }
 
     // Show sync settings
     println!();
-    println!("{}", "同步设置:".bold());
+    println!("{}", tr!("同步设置:", "Sync settings:").bold());
     println!(
-        "  配置同步: {}",
-        if settings.enabled {
-            "启用".green()
-        } else {
-            "禁用".red()
-        }
+        "{}",
+        tr!(
+            "  配置同步: {}",
+            "  Config sync: {}",
+            if settings.enabled {
+                tr!("已启用", "enabled").green()
+            } else {
+                tr!("已停用", "disabled").red()
+            }
+        )
     );
     println!(
-        "  同步 settings.json: {}",
-        if settings.sync_settings {
-            "是".green()
-        } else {
-            "否".dimmed()
-        }
+        "{}",
+        tr!(
+            "  同步 settings.json: {}",
+            "  Sync settings.json: {}",
+            if settings.sync_settings {
+                tr!("是", "yes").green()
+            } else {
+                tr!("否", "no").dimmed()
+            }
+        )
     );
     println!(
-        "  同步 CLAUDE.md: {}",
-        if settings.sync_claude_md {
-            "是".green()
-        } else {
-            "否".dimmed()
-        }
+        "{}",
+        tr!(
+            "  同步 CLAUDE.md: {}",
+            "  Sync CLAUDE.md: {}",
+            if settings.sync_claude_md {
+                tr!("是", "yes").green()
+            } else {
+                tr!("否", "no").dimmed()
+            }
+        )
     );
     println!(
-        "  同步 hooks: {}",
-        if settings.sync_hooks {
-            "是".green()
-        } else {
-            "否".dimmed()
-        }
+        "{}",
+        tr!(
+            "  同步 hooks: {}",
+            "  Sync hooks: {}",
+            if settings.sync_hooks {
+                tr!("是", "yes").green()
+            } else {
+                tr!("否", "no").dimmed()
+            }
+        )
     );
     println!(
-        "  同步 skills 列表: {}",
-        if settings.sync_skills_list {
-            "是".green()
-        } else {
-            "否".dimmed()
-        }
+        "{}",
+        tr!(
+            "  同步 skills 列表: {}",
+            "  Sync skills list: {}",
+            if settings.sync_skills_list {
+                tr!("是", "yes").green()
+            } else {
+                tr!("否", "no").dimmed()
+            }
+        )
     );
 
     Ok(())

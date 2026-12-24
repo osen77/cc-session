@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use super::snapshot::Snapshot;
 use crate::history::{OperationHistory, OperationType};
 use crate::scm;
+use crate::tr;
 
 /// Undo the last pull operation
 ///
@@ -28,23 +29,30 @@ pub fn undo_pull(history_path: Option<PathBuf>, allowed_base_dir: Option<&Path>)
     // Find the last pull operation
     let last_pull = history
         .get_last_operation_by_type(OperationType::Pull)
-        .ok_or_else(|| anyhow!("No pull operation found in history to undo"))?;
+        .ok_or_else(|| {
+            anyhow!(tr!(
+                "没有可撤销的拉取记录",
+                "No pull operation found in history to undo"
+            ))
+        })?;
 
     // Get the snapshot path
     let snapshot_path = last_pull.snapshot_path.as_ref().ok_or_else(|| {
-        anyhow!(
+        anyhow!(tr!(
+            "上一次拉取没有快照，无法撤销。",
             "No snapshot found for last pull operation. \
                 Cannot undo without a snapshot."
-        )
+        ))
     })?;
 
     // Verify snapshot exists
     if !snapshot_path.exists() {
-        return Err(anyhow!(
+        return Err(anyhow!(tr!(
+            "找不到快照文件: {}，可能已被删除。",
             "Snapshot file not found: {}. \
             The snapshot may have been deleted.",
             snapshot_path.display()
-        ));
+        )));
     }
 
     // Load the snapshot
@@ -65,22 +73,32 @@ pub fn undo_pull(history_path: Option<PathBuf>, allowed_base_dir: Option<&Path>)
     // Failed validation or restoration must retain both history and snapshot.
     snapshot
         .restore_with_base(allowed_base_dir)
-        .context("Failed to restore snapshot")?;
+        .with_context(|| tr!("恢复快照失败", "Failed to restore snapshot"))?;
     let mut history = OperationHistory::from_path(history_path.clone())?;
     history
         .remove_last_operation_by_type(OperationType::Pull, history_path.clone())
-        .context("Failed to remove pull operation from history")?;
+        .with_context(|| {
+            tr!(
+                "无法从操作记录中移除这次拉取",
+                "Failed to remove pull operation from history"
+            )
+        })?;
 
     // Step 3: Clean up the snapshot file (only after successful restoration)
     if let Err(e) = fs::remove_file(snapshot_path) {
         eprintln!(
-            "Warning: Failed to remove snapshot file {}: {}",
-            snapshot_path.display(),
-            e
+            "{}",
+            tr!(
+                "警告: 无法删除快照文件 {}: {}",
+                "Warning: Failed to remove snapshot file {}: {}",
+                snapshot_path.display(),
+                e
+            )
         );
     }
 
-    Ok(format!(
+    Ok(tr!(
+        "已撤销上一次拉取。\n{} 个文件恢复到拉取前的状态。\n快照时间: {}",
         "Successfully undone last pull operation.\n\
         Restored {} files to their pre-pull state.\n\
         Snapshot taken at: {}",
@@ -115,7 +133,12 @@ pub fn undo_push(repo_path: &Path, history_path: Option<PathBuf>) -> Result<Stri
     // Find the last push operation
     let last_push = history
         .get_last_operation_by_type(OperationType::Push)
-        .ok_or_else(|| anyhow!("No push operation found in history to undo"))?;
+        .ok_or_else(|| {
+            anyhow!(tr!(
+                "没有可撤销的推送记录",
+                "No push operation found in history to undo"
+            ))
+        })?;
 
     // Get the commit hash to reset to
     // New operations store this in commit_hash field directly
@@ -125,45 +148,67 @@ pub fn undo_push(repo_path: &Path, history_path: Option<PathBuf>) -> Result<Stri
     } else if let Some(ref snapshot_path) = last_push.snapshot_path {
         // Legacy: load from snapshot file
         if !snapshot_path.exists() {
-            return Err(anyhow!(
+            return Err(anyhow!(tr!(
+                "操作记录中没有提交号，也找不到快照文件: {}",
                 "No commit hash in operation record and snapshot file not found: {}",
                 snapshot_path.display()
-            ));
+            )));
         }
         let snapshot = Snapshot::load_from_disk(snapshot_path)?;
         snapshot
             .git_commit_hash
-            .ok_or_else(|| anyhow!("No commit hash found in snapshot"))?
+            .ok_or_else(|| anyhow!(tr!("快照中没有提交号", "No commit hash found in snapshot")))?
     } else {
-        return Err(anyhow!(
+        return Err(anyhow!(tr!(
+            "上一次推送没有记录提交号，无法撤销。",
             "No commit hash found for last push operation. Cannot undo."
-        ));
+        )));
     };
 
     // Open the SCM repository
-    let repo = scm::open(repo_path)
-        .with_context(|| format!("Failed to open repository at {}", repo_path.display()))?;
+    let repo = scm::open(repo_path).with_context(|| {
+        tr!(
+            "无法打开仓库 {}",
+            "Failed to open repository at {}",
+            repo_path.display()
+        )
+    })?;
 
     // Check if we need to warn about remote (before reset)
-    let branch_name = last_push.branch.as_deref().unwrap_or("unknown");
+    let branch_name = last_push
+        .branch
+        .clone()
+        .unwrap_or_else(|| tr!("未知", "unknown"));
     let needs_force_push = repo.has_remote("origin");
 
     // Keep the operation and legacy snapshot intact unless reset succeeds.
-    repo.reset_soft(&target_commit)
-        .context("Failed to reset repository to previous commit")?;
+    repo.reset_soft(&target_commit).with_context(|| {
+        tr!(
+            "仓库未能回到上一个提交",
+            "Failed to reset repository to previous commit"
+        )
+    })?;
 
     // Remove the selected record from current history, not a later push.
-    OperationHistory::remove_operation(last_push, history_path)
-        .context("Failed to remove push operation from history")?;
+    OperationHistory::remove_operation(last_push, history_path).with_context(|| {
+        tr!(
+            "无法从操作记录中移除这次推送",
+            "Failed to remove push operation from history"
+        )
+    })?;
 
     // Clean up legacy snapshot only after reset and history persistence succeed.
     if let Some(ref snapshot_path) = last_push.snapshot_path {
         if snapshot_path.exists() {
             if let Err(e) = fs::remove_file(snapshot_path) {
                 eprintln!(
-                    "Warning: Failed to remove snapshot file {}: {}",
-                    snapshot_path.display(),
-                    e
+                    "{}",
+                    tr!(
+                        "警告: 无法删除快照文件 {}: {}",
+                        "Warning: Failed to remove snapshot file {}: {}",
+                        snapshot_path.display(),
+                        e
+                    )
                 );
             }
         }
@@ -175,7 +220,8 @@ pub fn undo_push(repo_path: &Path, history_path: Option<PathBuf>) -> Result<Stri
         &target_commit
     };
 
-    let mut summary = format!(
+    let mut summary = tr!(
+        "已撤销上一次推送。\n仓库回到提交: {}\n分支: {}\n推送时间: {}",
         "Successfully undone last push operation.\n\
         Reset repository to commit: {}\n\
         Branch: {}\n\
@@ -186,8 +232,8 @@ pub fn undo_push(repo_path: &Path, history_path: Option<PathBuf>) -> Result<Stri
     );
 
     if needs_force_push {
-        summary.push_str(&format!(
-            "\n\n\
+        summary.push_str(&tr!(
+            "\n\n注意: 远端仍是推送后的内容。\n要让远端一起回退，需要强制推送:\n（Git: git push --force origin {branch_name}）", "\n\n\
             WARNING: The remote repository was updated by the push.\n\
             You will need to force push to update the remote:\n\
             (For Git: git push --force origin {branch_name})"

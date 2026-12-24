@@ -28,14 +28,14 @@ impl fmt::Display for IgnoreOption {
 
 fn coverage(option: &IgnoreOption) -> String {
     if option.sessions == 0 {
-        return "当前没有匹配的会话".to_string();
+        return tr!("当前没有匹配的会话", "no matching sessions right now");
     }
     let last = option
         .last_activity
         .as_deref()
         .map(format_compact_relative_time)
         .unwrap_or_else(|| "?".to_string());
-    format!("{} 个会话  {}", option.sessions, last)
+    tr!("{} 个会话  {}", "{} sessions  {}", option.sessions, last)
 }
 
 /// Count sessions under one rule, using the same matching search uses.
@@ -112,7 +112,10 @@ fn build_ignore_options(
         .map(|(path, projects)| {
             let (count, last_activity) = covered(sessions, &path, home);
             IgnoreOption {
-                label: format!("{path}（整个目录，{projects} 个项目）"),
+                label: tr!(
+                    "{path}（整个目录，{projects} 个项目）",
+                    "{path} (whole directory, {projects} projects)"
+                ),
                 rule: path,
                 sessions: count,
                 last_activity,
@@ -175,7 +178,7 @@ fn scan_for_ignore() -> Result<Vec<SessionSummary>> {
 fn print_ignore_list(home: Option<&Path>) -> Result<()> {
     let saved = FilterConfig::load()?.session_search.ignore;
     if saved.is_empty() {
-        println!("没有忽略任何项目。");
+        println!("{}", tr!("没有忽略任何项目。", "No projects are ignored."));
         return Ok(());
     }
     let sessions = scan_for_ignore()?;
@@ -207,12 +210,16 @@ pub fn handle_session_ignore(list: bool, add: &[String], remove: &[String]) -> R
             Ok(())
         })?;
         println!(
-            "已添加 {} 条，移除 {} 条忽略规则。",
-            added.len(),
-            remove.len() - missing.len()
+            "{}",
+            tr!(
+                "已添加 {} 条，移除 {} 条忽略规则。",
+                "Added {} and removed {} ignore rules.",
+                added.len(),
+                remove.len() - missing.len()
+            )
         );
         for rule in missing {
-            eprintln!("没有这条规则：{rule}");
+            eprintln!("{}", tr!("没有这条规则：{rule}", "No such rule: {rule}"));
         }
         return Ok(());
     }
@@ -225,26 +232,35 @@ pub fn handle_session_ignore(list: bool, add: &[String], remove: &[String]) -> R
     let saved = FilterConfig::load()?.session_search.ignore;
     let options = build_ignore_options(&scan_for_ignore()?, &saved, home);
     if options.is_empty() {
-        println!("没有找到会话。");
+        println!("{}", tr!("没有找到会话。", "No sessions found."));
         return Ok(());
     }
     let defaults: Vec<usize> = (0..options.len())
         .filter(|index| options[*index].selected)
         .collect();
-    let chosen = MultiSelect::new("搜索时忽略哪些项目？", options.clone())
-        .with_default(&defaults)
-        .with_page_size(15)
-        .with_help_message("空格勾选，输入文字筛选，回车保存，Esc 取消")
-        .with_formatter(&|chosen| format!("{} 条规则", chosen.len()))
-        .prompt_skippable()?;
+    let chosen = MultiSelect::new(
+        &tr!("搜索时忽略哪些项目？", "Which projects should search skip?"),
+        options.clone(),
+    )
+    .with_default(&defaults)
+    .with_page_size(15)
+    .with_help_message(&tr!(
+        "空格勾选，输入文字筛选，回车保存，Esc 取消",
+        "Space to toggle, type to filter, Enter to save, Esc to cancel"
+    ))
+    .with_formatter(&|chosen| tr!("{} 条规则", "{} rules", chosen.len()))
+    .prompt_skippable()?;
     let Some(chosen) = chosen else {
-        println!("已取消，没有改动。");
+        println!(
+            "{}",
+            tr!("已取消，没有改动。", "Cancelled, nothing changed.")
+        );
         return Ok(());
     };
 
     let (add, remove) = selection_changes(&options, &chosen);
     if add.is_empty() && remove.is_empty() {
-        println!("没有改动。");
+        println!("{}", tr!("没有改动。", "Nothing changed."));
         return Ok(());
     }
     FilterConfig::update_locked(|config| {
@@ -253,7 +269,14 @@ pub fn handle_session_ignore(list: bool, add: &[String], remove: &[String]) -> R
         add_rules(&mut config.session_search.ignore, &add, home);
         Ok(())
     })?;
-    println!("已保存 {} 条忽略规则。", chosen.len());
+    println!(
+        "{}",
+        tr!(
+            "已保存 {} 条忽略规则。",
+            "Saved {} ignore rules.",
+            chosen.len()
+        )
+    );
     Ok(())
 }
 

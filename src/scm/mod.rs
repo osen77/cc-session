@@ -8,6 +8,7 @@ mod hg;
 pub mod lfs;
 mod sparse;
 
+use crate::tr;
 use anyhow::{anyhow, Error, Result};
 use std::path::Path;
 
@@ -189,10 +190,11 @@ pub fn open(path: &Path) -> Result<Box<dyn Scm>> {
     } else if path.join(".hg").exists() {
         Ok(Box::new(HgScm::open(path)?))
     } else {
-        Err(anyhow!(
+        Err(anyhow!(tr!(
+            "'{}' 下没有仓库（缺少 .git 或 .hg 目录）。",
             "No repository found at '{}'. Expected .git or .hg directory.",
             path.display()
-        ))
+        )))
     }
 }
 

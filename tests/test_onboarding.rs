@@ -170,7 +170,7 @@ fn test_scm_clone_validates_path() -> Result<()> {
     // The error should contain helpful information
     let err = result.err().unwrap();
     let err_msg = format!("{err}");
-    assert!(err_msg.contains("clone failed") || err_msg.contains("Failed"));
+    assert!(err_msg.contains("clone 失败"));
 
     Ok(())
 }
@@ -1049,12 +1049,12 @@ fn test_config_handles_uninitialized_state() -> Result<()> {
     // MultiRepoState::load() should return an error about not initialized
     let result = MultiRepoState::load();
     assert!(result.is_err());
-    let err_msg = result.unwrap_err().to_string();
+    let error = result.unwrap_err();
     assert!(
-        err_msg.contains("not initialized") || err_msg.contains("Run 'ccs init'"),
-        "Error message should mention not initialized: {}",
-        err_msg
+        error.is::<claude_code_sync::sync::NotInitialized>(),
+        "{error}"
     );
+    assert!(error.to_string().contains("请先运行 'ccs init'"), "{error}");
 
     Ok(())
 }

@@ -47,4 +47,5 @@ cargo install --path . --force
 ### 5. 复用与扩展点收敛
 - 新增平行模块（如新 session source 或 SCM 后端）先 Grep 相邻模块提取 `pub(crate)` 共享 helper，禁止逐字节复制。
 - 新增字符串/枚举分派值（如 `source`）前先全局 Grep 所有分派点核对清单，防某条路径静默失效。
+- 用户可见文案一律写 `crate::tr!("中文", "English")`；新增命令或参数要在 `src/i18n/help.rs` 补中文（漏了测试会失败）。禁止靠文案判断逻辑，用枚举、索引或错误类型。日志、提交说明、JSON 的键和值不翻译。
 - 代码规范：错误用 `anyhow::Result`，日志用 `log` crate，公共 API 写 `///`。

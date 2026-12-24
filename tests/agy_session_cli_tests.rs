@@ -482,7 +482,7 @@ fn agy_search_show_list_and_filters_match_existing_sources() {
         ],
     );
     assert!(limit_text.contains("[AG]"));
-    assert!(limit_text.contains("showing 1 of"));
+    assert!(limit_text.contains("显示 1 / "));
 
     // 13. Read-only guards: rename and delete fail cleanly
     let rename_out = fixture.run(
@@ -490,14 +490,14 @@ fn agy_search_show_list_and_filters_match_existing_sources() {
         &["session", "rename", "fda33c60", "new title", "-s", "agy"],
     );
     assert!(!rename_out.status.success());
-    assert!(String::from_utf8_lossy(&rename_out.stderr).contains("read-only"));
+    assert!(String::from_utf8_lossy(&rename_out.stderr).contains("只读"));
 
     let delete_out = fixture.run(
         "delete-agy",
         &["session", "delete", "fda33c60", "--force", "-s", "agy"],
     );
     assert!(!delete_out.status.success());
-    assert!(String::from_utf8_lossy(&delete_out.stderr).contains("read-only"));
+    assert!(String::from_utf8_lossy(&delete_out.stderr).contains("只读"));
 }
 
 #[test]

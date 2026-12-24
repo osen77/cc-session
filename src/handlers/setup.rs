@@ -11,10 +11,11 @@ use std::process::Command;
 
 use crate::config::ConfigManager;
 use crate::filter::{FilterConfig, SyncScopeMode};
-use crate::onboarding::{expand_tilde, is_valid_git_url};
 use crate::handlers::scope;
+use crate::onboarding::{expand_tilde, is_valid_git_url};
 use crate::scm;
 use crate::sync;
+use crate::tr;
 use crate::BINARY_NAME;
 
 /// Sync mode options
@@ -27,8 +28,22 @@ enum SyncMode {
 impl std::fmt::Display for SyncMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SyncMode::MultiDevice => write!(f, "多设备同步 (推荐) - 支持不同电脑同步同一项目"),
-            SyncMode::SingleDevice => write!(f, "单设备备份 - 仅本机备份，使用完整路径"),
+            SyncMode::MultiDevice => write!(
+                f,
+                "{}",
+                tr!(
+                    "多设备同步 (推荐) - 支持不同电脑同步同一项目",
+                    "Multi-device sync (recommended) - sync the same project across computers"
+                )
+            ),
+            SyncMode::SingleDevice => write!(
+                f,
+                "{}",
+                tr!(
+                    "单设备备份 - 仅本机备份，使用完整路径",
+                    "Single-device backup - this device only, using full paths"
+                )
+            ),
         }
     }
 }
@@ -43,9 +58,44 @@ enum RepoSource {
 impl std::fmt::Display for RepoSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RepoSource::Existing => write!(f, "使用已有仓库 - 输入仓库地址"),
-            RepoSource::CreateNew => write!(f, "创建新仓库 - 自动在 GitHub 创建"),
+            RepoSource::Existing => write!(
+                f,
+                "{}",
+                tr!(
+                    "使用已有仓库 - 输入仓库地址",
+                    "Use an existing repo - enter its URL"
+                )
+            ),
+            RepoSource::CreateNew => write!(
+                f,
+                "{}",
+                tr!(
+                    "创建新仓库 - 自动在 GitHub 创建",
+                    "Create a new repo - on GitHub, automatically"
+                )
+            ),
         }
+    }
+}
+
+/// What to do when the remote repository cannot be found
+#[derive(Debug, Clone, Copy)]
+enum MissingRepoAction {
+    LogIn,
+    CreateNew,
+    Cancel,
+}
+
+impl std::fmt::Display for MissingRepoAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&match self {
+            Self::LogIn => tr!(
+                "先登录 GitHub 再重试 (私有仓库推荐)",
+                "Log in to GitHub and retry (recommended for private repos)"
+            ),
+            Self::CreateNew => tr!("创建新仓库", "Create a new repo"),
+            Self::Cancel => tr!("取消", "Cancel"),
+        })
     }
 }
 
@@ -84,12 +134,22 @@ fn get_os() -> &'static str {
 fn install_gh_cli() -> Result<()> {
     let os = get_os();
 
-    println!("{}", "📦 正在安装 GitHub CLI (gh)...".cyan());
+    println!(
+        "{}",
+        tr!(
+            "📦 正在安装 GitHub CLI (gh)...",
+            "📦 Installing GitHub CLI (gh)..."
+        )
+        .cyan()
+    );
     println!();
 
     let (cmd, args): (&str, Vec<&str>) = match os {
         "macos" => {
-            println!("{}", "   使用 Homebrew 安装...".cyan());
+            println!(
+                "{}",
+                tr!("   使用 Homebrew 安装...", "   Installing with Homebrew...").cyan()
+            );
             // Check if brew is installed
             if !Command::new("brew")
                 .arg("--version")
@@ -97,9 +157,8 @@ fn install_gh_cli() -> Result<()> {
                 .map(|o| o.status.success())
                 .unwrap_or(false)
             {
-                return Err(anyhow::anyhow!(
-                    "未安装 Homebrew。请先安装: /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
-                ));
+                return Err(anyhow::anyhow!(tr!("未安装 Homebrew。请先安装: /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"", "Homebrew is not installed. Install it first: /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
+                )));
             }
             ("brew", vec!["install", "gh"])
         }
@@ -111,16 +170,29 @@ fn install_gh_cli() -> Result<()> {
                 .map(|o| o.status.success())
                 .unwrap_or(false)
             {
-                println!("{}", "   使用 apt 安装...".cyan());
+                println!(
+                    "{}",
+                    tr!("   使用 apt 安装...", "   Installing with apt...").cyan()
+                );
                 // Need to add GitHub's apt repository first
-                println!("{}", "   添加 GitHub APT 源...".cyan());
+                println!(
+                    "{}",
+                    tr!(
+                        "   添加 GitHub APT 源...",
+                        "   Adding the GitHub APT source..."
+                    )
+                    .cyan()
+                );
 
                 let add_key = Command::new("sh")
                     .args(["-c", "curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg"])
                     .status();
 
                 if add_key.is_err() {
-                    return Err(anyhow::anyhow!("添加 GitHub GPG key 失败"));
+                    return Err(anyhow::anyhow!(tr!(
+                        "添加 GitHub GPG key 失败",
+                        "Failed to add the GitHub GPG key"
+                    )));
                 }
 
                 let add_repo = Command::new("sh")
@@ -128,7 +200,10 @@ fn install_gh_cli() -> Result<()> {
                     .status();
 
                 if add_repo.is_err() {
-                    return Err(anyhow::anyhow!("添加 GitHub APT 源失败"));
+                    return Err(anyhow::anyhow!(tr!(
+                        "添加 GitHub APT 源失败",
+                        "Failed to add the GitHub APT source"
+                    )));
                 }
 
                 // Update and install
@@ -140,7 +215,10 @@ fn install_gh_cli() -> Result<()> {
                 .map(|o| o.status.success())
                 .unwrap_or(false)
             {
-                println!("{}", "   使用 dnf 安装...".cyan());
+                println!(
+                    "{}",
+                    tr!("   使用 dnf 安装...", "   Installing with dnf...").cyan()
+                );
                 ("sudo", vec!["dnf", "install", "-y", "gh"])
             } else if Command::new("pacman")
                 .arg("--version")
@@ -148,12 +226,14 @@ fn install_gh_cli() -> Result<()> {
                 .map(|o| o.status.success())
                 .unwrap_or(false)
             {
-                println!("{}", "   使用 pacman 安装...".cyan());
+                println!(
+                    "{}",
+                    tr!("   使用 pacman 安装...", "   Installing with pacman...").cyan()
+                );
                 ("sudo", vec!["pacman", "-S", "--noconfirm", "github-cli"])
             } else {
-                return Err(anyhow::anyhow!(
-                    "未检测到支持的包管理器。请手动安装 gh: https://github.com/cli/cli#installation"
-                ));
+                return Err(anyhow::anyhow!(tr!("未检测到支持的包管理器。请手动安装 gh: https://github.com/cli/cli#installation", "No supported package manager found. Install gh manually: https://github.com/cli/cli#installation"
+                )));
             }
         }
         "windows" => {
@@ -164,7 +244,10 @@ fn install_gh_cli() -> Result<()> {
                 .map(|o| o.status.success())
                 .unwrap_or(false)
             {
-                println!("{}", "   使用 winget 安装...".cyan());
+                println!(
+                    "{}",
+                    tr!("   使用 winget 安装...", "   Installing with winget...").cyan()
+                );
                 ("winget", vec!["install", "--id", "GitHub.cli", "-e"])
             } else if Command::new("scoop")
                 .arg("--version")
@@ -172,61 +255,86 @@ fn install_gh_cli() -> Result<()> {
                 .map(|o| o.status.success())
                 .unwrap_or(false)
             {
-                println!("{}", "   使用 scoop 安装...".cyan());
+                println!(
+                    "{}",
+                    tr!("   使用 scoop 安装...", "   Installing with scoop...").cyan()
+                );
                 ("scoop", vec!["install", "gh"])
             } else {
-                return Err(anyhow::anyhow!(
-                    "未检测到 winget 或 scoop。请手动安装 gh: https://github.com/cli/cli#installation"
-                ));
+                return Err(anyhow::anyhow!(tr!("未检测到 winget 或 scoop。请手动安装 gh: https://github.com/cli/cli#installation", "Neither winget nor scoop found. Install gh manually: https://github.com/cli/cli#installation"
+                )));
             }
         }
         _ => {
-            return Err(anyhow::anyhow!(
-                "不支持的操作系统。请手动安装 gh: https://github.com/cli/cli#installation"
-            ));
+            return Err(anyhow::anyhow!(tr!("不支持的操作系统。请手动安装 gh: https://github.com/cli/cli#installation", "Unsupported operating system. Install gh manually: https://github.com/cli/cli#installation"
+            )));
         }
     };
 
     let status = Command::new(cmd)
         .args(&args)
         .status()
-        .context("执行安装命令失败")?;
+        .with_context(|| tr!("执行安装命令失败", "Failed to run the install command"))?;
 
     if !status.success() {
-        return Err(anyhow::anyhow!("gh CLI 安装失败"));
+        return Err(anyhow::anyhow!(tr!(
+            "gh CLI 安装失败",
+            "Failed to install the gh CLI"
+        )));
     }
 
-    println!("{}", "✓ GitHub CLI 安装成功".green());
+    println!(
+        "{}",
+        tr!("✓ GitHub CLI 安装成功", "✓ GitHub CLI installed").green()
+    );
     Ok(())
 }
 
 /// Authenticate with GitHub using web browser
 fn authenticate_gh() -> Result<()> {
     println!();
-    println!("{}", "🔐 需要登录 GitHub 账号".cyan().bold());
     println!(
         "{}",
-        "   将打开浏览器进行认证，请在浏览器中完成登录。".cyan()
+        tr!("🔐 需要登录 GitHub 账号", "🔐 GitHub login required")
+            .cyan()
+            .bold()
+    );
+    println!(
+        "{}",
+        tr!(
+            "   即将打开浏览器，请在浏览器中完成登录。",
+            "   A browser will open; finish logging in there."
+        )
+        .cyan()
     );
     println!();
 
     let status = Command::new("gh")
         .args(["auth", "login", "--web", "--git-protocol", "https"])
         .status()
-        .context("启动 gh auth login 失败")?;
+        .with_context(|| tr!("启动 gh auth login 失败", "Failed to start gh auth login"))?;
 
     if !status.success() {
-        return Err(anyhow::anyhow!("GitHub 认证失败"));
+        return Err(anyhow::anyhow!(tr!(
+            "GitHub 认证失败",
+            "GitHub login failed"
+        )));
     }
 
-    println!("{}", "✓ GitHub 认证成功".green());
+    println!(
+        "{}",
+        tr!("✓ GitHub 认证成功", "✓ Logged in to GitHub").green()
+    );
     Ok(())
 }
 
 /// Create a new GitHub repository
 fn create_github_repo(repo_name: &str, private: bool) -> Result<String> {
     println!();
-    println!("{}", format!("📦 正在创建仓库 {}...", repo_name).cyan());
+    println!(
+        "{}",
+        tr!("📦 正在创建仓库 {}...", "📦 Creating repo {}...", repo_name).cyan()
+    );
 
     let output = Command::new("gh")
         .args([
@@ -237,18 +345,22 @@ fn create_github_repo(repo_name: &str, private: bool) -> Result<String> {
             "--clone=false",
         ])
         .output()
-        .context("创建仓库失败")?;
+        .with_context(|| tr!("创建仓库失败", "Failed to create the repo"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(anyhow::anyhow!("创建仓库失败: {}", stderr));
+        return Err(anyhow::anyhow!(tr!(
+            "创建仓库失败: {}",
+            "Failed to create the repo: {}",
+            stderr
+        )));
     }
 
     // Get the repo URL
     let output = Command::new("gh")
         .args(["repo", "view", repo_name, "--json", "url", "-q", ".url"])
         .output()
-        .context("获取仓库 URL 失败")?;
+        .with_context(|| tr!("获取仓库地址失败", "Failed to get the repo URL"))?;
 
     let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
@@ -257,14 +369,14 @@ fn create_github_repo(repo_name: &str, private: bool) -> Result<String> {
         let username_output = Command::new("gh")
             .args(["api", "user", "-q", ".login"])
             .output()
-            .context("获取用户名失败")?;
+            .with_context(|| tr!("获取用户名失败", "Failed to get the username"))?;
         let username = String::from_utf8_lossy(&username_output.stdout)
             .trim()
             .to_string();
         return Ok(format!("https://github.com/{}/{}.git", username, repo_name));
     }
 
-    println!("{}", "✓ 仓库创建成功".green());
+    println!("{}", tr!("✓ 仓库创建成功", "✓ Repo created").green());
     Ok(format!("{}.git", url))
 }
 
@@ -273,20 +385,29 @@ fn ensure_gh_ready() -> Result<()> {
     // Check if gh is installed
     if !is_gh_installed() {
         println!();
-        println!("{}", "⚠️  未检测到 GitHub CLI (gh)".yellow());
+        println!(
+            "{}",
+            tr!(
+                "⚠️  未检测到 GitHub CLI (gh)",
+                "⚠️  GitHub CLI (gh) not found"
+            )
+            .yellow()
+        );
 
-        let install = Confirm::new("是否自动安装 GitHub CLI?")
+        let install = Confirm::new(&tr!("是否自动安装 GitHub CLI?", "Install GitHub CLI now?"))
             .with_default(true)
-            .with_help_message("需要 gh CLI 来创建仓库和进行认证")
+            .with_help_message(&tr!(
+                "创建仓库和登录需要用到 gh",
+                "gh is needed to create repos and log in"
+            ))
             .prompt()
             .unwrap_or(false);
 
         if install {
             install_gh_cli()?;
         } else {
-            return Err(anyhow::anyhow!(
-                "需要 GitHub CLI。请手动安装: https://github.com/cli/cli#installation"
-            ));
+            return Err(anyhow::anyhow!(tr!("需要 GitHub CLI。请手动安装: https://github.com/cli/cli#installation", "GitHub CLI is required. Install it manually: https://github.com/cli/cli#installation"
+            )));
         }
     }
 
@@ -294,7 +415,10 @@ fn ensure_gh_ready() -> Result<()> {
     if !is_gh_authenticated() {
         authenticate_gh()?;
     } else {
-        println!("{}", "✓ GitHub CLI 已认证".green());
+        println!(
+            "{}",
+            tr!("✓ GitHub CLI 已登录", "✓ GitHub CLI is logged in").green()
+        );
     }
 
     Ok(())
@@ -314,12 +438,27 @@ fn confirm_overwrite_and_clone(
         .unwrap_or(false);
 
     if overwrite {
-        std::fs::remove_dir_all(local_path).context("删除已有目录失败")?;
-        println!("{}", "📥 正在克隆仓库...".cyan());
+        std::fs::remove_dir_all(local_path).with_context(|| {
+            tr!(
+                "删除已有目录失败",
+                "Failed to delete the existing directory"
+            )
+        })?;
+        println!(
+            "{}",
+            tr!("📥 正在克隆仓库...", "📥 Cloning the repo...").cyan()
+        );
         clone_with_retry(remote_url, local_path, mode)?;
         Ok(true)
     } else {
-        println!("{}", "已取消。请手动清理目录后重试。".yellow());
+        println!(
+            "{}",
+            tr!(
+                "已取消。请手动清理目录后重试。",
+                "Cancelled. Clean up the directory and try again."
+            )
+            .yellow()
+        );
         Ok(false)
     }
 }
@@ -351,19 +490,23 @@ fn clone_with_retry(remote_url: &str, local_path: &Path, mode: SyncScopeMode) ->
             Ok(()) => {
                 // Retry clone after authentication
                 println!();
-                println!("{}", "📥 重新尝试克隆...".cyan());
-                clone_repo(remote_url, local_path, mode).context("重试克隆仍然失败")?;
+                println!(
+                    "{}",
+                    tr!("📥 重新尝试克隆...", "📥 Retrying the clone...").cyan()
+                );
+                clone_repo(remote_url, local_path, mode)
+                    .with_context(|| tr!("重试克隆仍然失败", "The clone failed again"))?;
             }
             Err(ref retry_err) if retry_err.to_string() == "REPO_NOT_FOUND_CREATE_NEW" => {
                 // User wants to create new repo
                 ensure_gh_ready()?;
 
-                let repo_name = Text::new("新仓库名称:")
+                let repo_name = Text::new(&tr!("新仓库名称:", "New repo name:"))
                     .with_default("claude-code-history")
                     .prompt()
-                    .context("取消输入仓库名称")?;
+                    .with_context(|| tr!("没有填写仓库名称", "No repo name entered"))?;
 
-                let private = Confirm::new("设为私有仓库?")
+                let private = Confirm::new(&tr!("设为私有仓库?", "Make it private?"))
                     .with_default(true)
                     .prompt()
                     .unwrap_or(true);
@@ -371,8 +514,12 @@ fn clone_with_retry(remote_url: &str, local_path: &Path, mode: SyncScopeMode) ->
                 let new_url = create_github_repo(&repo_name, private)?;
 
                 println!();
-                println!("{}", "📥 克隆新仓库...".cyan());
-                clone_repo(&new_url, local_path, mode).context("克隆新仓库失败")?;
+                println!(
+                    "{}",
+                    tr!("📥 正在克隆新仓库...", "📥 Cloning the new repo...").cyan()
+                );
+                clone_repo(&new_url, local_path, mode)
+                    .with_context(|| tr!("克隆新仓库失败", "Failed to clone the new repo"))?;
             }
             Err(e) => return Err(e),
         }
@@ -400,20 +547,28 @@ fn choose_projects(
     filter.sync_scope.pinned = pinned.clone();
     match sync::scope::apply_used(repo.as_ref(), local_path, &filter) {
         Ok(in_scope) => println!(
-            "{} 已取回 {} 个项目，其余可用 '{} scope' 加入",
-            "✓".green(),
-            in_scope
-                .iter()
-                .filter(|name| projects.contains_key(*name))
-                .count(),
-            BINARY_NAME
+            "{}",
+            tr!(
+                "{} 已取回 {} 个项目，其余可用 '{} scope' 加入",
+                "{} Checked out {} project(s); add others with '{} scope'",
+                "✓".green(),
+                in_scope
+                    .iter()
+                    .filter(|name| projects.contains_key(*name))
+                    .count(),
+                BINARY_NAME
+            )
         ),
         // Sync widens the checkout by itself before touching a project, so the
         // rest of the wizard can go on.
         Err(error) => println!(
-            "{} {error:#}\n   可以稍后运行 '{} scope used' 重试",
-            "⚠️  没有取回项目:".yellow(),
-            BINARY_NAME
+            "{}",
+            tr!(
+                "{} {error:#}\n   可以稍后运行 '{} scope used' 重试",
+                "{} {error:#}\n   Run '{} scope used' later to retry",
+                tr!("⚠️  没有取回项目:", "⚠️  Projects were not checked out:").yellow(),
+                BINARY_NAME
+            )
         ),
     }
     Ok(pinned)
@@ -424,7 +579,12 @@ fn handle_clone_failure(error: &anyhow::Error, remote_url: &str) -> Result<()> {
     let error_msg = error.to_string().to_lowercase();
 
     println!();
-    println!("{}", "❌ 克隆仓库失败".red().bold());
+    println!(
+        "{}",
+        tr!("❌ 克隆仓库失败", "❌ Failed to clone the repo")
+            .red()
+            .bold()
+    );
     println!();
 
     if error_msg.contains("no such file or directory")
@@ -432,7 +592,14 @@ fn handle_clone_failure(error: &anyhow::Error, remote_url: &str) -> Result<()> {
         || error_msg.contains("command not found")
     {
         // Git not installed (shouldn't happen if pre-flight check passes, but just in case)
-        println!("{}", "💡 未找到 git 命令。请先安装 Git:".yellow());
+        println!(
+            "{}",
+            tr!(
+                "💡 未找到 git 命令。请先安装 Git:",
+                "💡 git not found. Install Git first:"
+            )
+            .yellow()
+        );
         print_git_install_instructions();
     } else if error_msg.contains("authentication")
         || error_msg.contains("auth")
@@ -441,21 +608,69 @@ fn handle_clone_failure(error: &anyhow::Error, remote_url: &str) -> Result<()> {
         || error_msg.contains("401")
     {
         // Authentication error
-        println!("{}", "💡 这可能是认证问题。解决方案:".yellow());
+        println!(
+            "{}",
+            tr!(
+                "💡 可能是没有登录或权限不足，可以这样解决:",
+                "💡 This looks like a login or permission problem. You can:"
+            )
+            .yellow()
+        );
         println!();
-        println!("   {} 使用 GitHub CLI 网页认证 (推荐)", "方式一:".cyan());
-        println!("      运行: gh auth login --web");
+        println!(
+            "{}",
+            tr!(
+                "   {} 用 GitHub CLI 网页登录 (推荐)",
+                "   {} Log in through the browser with GitHub CLI (recommended)",
+                tr!("方式一:", "Option 1:").cyan()
+            )
+        );
+        println!(
+            "{}",
+            tr!(
+                "      运行: gh auth login --web",
+                "      Run: gh auth login --web"
+            )
+        );
         println!();
-        println!("   {} 使用 Personal Access Token", "方式二:".cyan());
-        println!("      1. 访问 https://github.com/settings/tokens");
-        println!("      2. 创建 token (需要 repo 权限)");
-        println!("      3. 使用格式: https://<token>@github.com/user/repo.git");
+        println!(
+            "{}",
+            tr!(
+                "   {} 使用 Personal Access Token",
+                "   {} Use a Personal Access Token",
+                tr!("方式二:", "Option 2:").cyan()
+            )
+        );
+        println!(
+            "{}",
+            tr!(
+                "      1. 访问 https://github.com/settings/tokens",
+                "      1. Open https://github.com/settings/tokens"
+            )
+        );
+        println!(
+            "{}",
+            tr!(
+                "      2. 创建 token (需要 repo 权限)",
+                "      2. Create a token (needs the repo scope)"
+            )
+        );
+        println!(
+            "{}",
+            tr!(
+                "      3. 使用格式: https://<token>@github.com/user/repo.git",
+                "      3. Use this form: https://<token>@github.com/user/repo.git"
+            )
+        );
         println!();
 
-        let retry_auth = Confirm::new("是否使用 GitHub CLI 进行网页认证?")
-            .with_default(true)
-            .prompt()
-            .unwrap_or(false);
+        let retry_auth = Confirm::new(&tr!(
+            "现在用 GitHub CLI 登录?",
+            "Log in with GitHub CLI now?"
+        ))
+        .with_default(true)
+        .prompt()
+        .unwrap_or(false);
 
         if retry_auth {
             ensure_gh_ready()?;
@@ -467,44 +682,84 @@ fn handle_clone_failure(error: &anyhow::Error, remote_url: &str) -> Result<()> {
     {
         // Repository not found — could be genuinely missing OR a private repo without access
         // (GitHub returns "not found" for unauthorized access to private repos)
-        println!("{}", "💡 仓库不存在或无访问权限。".yellow());
+        println!(
+            "{}",
+            tr!(
+                "💡 仓库不存在，或没有访问权限。",
+                "💡 The repo does not exist, or you have no access to it."
+            )
+            .yellow()
+        );
         println!();
-        println!("   可能的原因:");
-        println!("   1. 仓库地址不正确");
-        println!("   2. 仓库尚未创建");
-        println!("   3. {}", "这是一个私有仓库，需要先登录 GitHub".cyan());
+        println!("{}", tr!("   可能的原因:", "   Possible causes:"));
+        println!(
+            "{}",
+            tr!("   1. 仓库地址不正确", "   1. The repo URL is wrong")
+        );
+        println!(
+            "{}",
+            tr!(
+                "   2. 仓库尚未创建",
+                "   2. The repo has not been created yet"
+            )
+        );
+        println!(
+            "   3. {}",
+            tr!(
+                "这是一个私有仓库，需要先登录 GitHub",
+                "It is a private repo and needs a GitHub login"
+            )
+            .cyan()
+        );
         println!();
-        println!("   当前地址: {}", remote_url.cyan());
+        println!(
+            "{}",
+            tr!("   当前地址: {}", "   Current URL: {}", remote_url.cyan())
+        );
         println!();
 
         let action = Select::new(
-            "请选择:",
-            vec!["先登录 GitHub 再重试 (私有仓库推荐)", "创建新仓库", "取消"],
+            &tr!("请选择:", "What next?"),
+            vec![
+                MissingRepoAction::LogIn,
+                MissingRepoAction::CreateNew,
+                MissingRepoAction::Cancel,
+            ],
         )
+        .with_help_message(&tr!(
+            "方向键移动，回车选择",
+            "↑↓ to move, enter to select, type to filter"
+        ))
         .prompt()
-        .unwrap_or("取消");
+        .unwrap_or(MissingRepoAction::Cancel);
 
         match action {
-            "先登录 GitHub 再重试 (私有仓库推荐)" => {
+            MissingRepoAction::LogIn => {
                 ensure_gh_ready()?;
                 return Ok(()); // Signal to retry clone
             }
-            "创建新仓库" => {
+            MissingRepoAction::CreateNew => {
                 return Err(anyhow::anyhow!("REPO_NOT_FOUND_CREATE_NEW"));
             }
-            _ => {}
+            MissingRepoAction::Cancel => {}
         }
     } else {
         // Generic error
-        println!("   错误信息: {}", error);
+        println!("{}", tr!("   错误信息: {}", "   Error: {}", error));
         println!();
-        println!("{}", "💡 可能的原因:".yellow());
-        println!("   - 网络连接问题");
-        println!("   - 仓库地址不正确");
-        println!("   - 没有访问权限");
+        println!("{}", tr!("💡 可能的原因:", "💡 Possible causes:").yellow());
+        println!("{}", tr!("   - 网络连接问题", "   - Network problems"));
+        println!(
+            "{}",
+            tr!("   - 仓库地址不正确", "   - The repo URL is wrong")
+        );
+        println!("{}", tr!("   - 没有访问权限", "   - No access to the repo"));
     }
 
-    Err(anyhow::anyhow!("克隆失败，请解决上述问题后重试"))
+    Err(anyhow::anyhow!(tr!(
+        "克隆失败，请解决上述问题后重试",
+        "Clone failed; fix the problem above and try again"
+    )))
 }
 
 /// Print git installation instructions for each platform.
@@ -517,27 +772,44 @@ fn print_git_install_instructions() {
 /// Run the interactive setup wizard
 pub fn handle_setup(skip_sync: bool) -> Result<()> {
     println!();
-    println!("{}", "🔧 Claude Code Sync 配置向导".cyan().bold());
+    println!(
+        "{}",
+        tr!("🔧 Claude Code Sync 设置向导", "🔧 Claude Code Sync Setup")
+            .cyan()
+            .bold()
+    );
     println!("{}", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".cyan());
     println!();
 
     // Pre-flight: ensure git is installed
     if !scm::Backend::Git.is_available() {
-        println!("{}", "❌ 未检测到 Git".red().bold());
+        println!(
+            "{}",
+            tr!("❌ 未检测到 Git", "❌ Git not found").red().bold()
+        );
         println!();
-        println!("{}", "💡 请先安装 Git:".yellow());
+        println!(
+            "{}",
+            tr!("💡 请先安装 Git:", "💡 Install Git first:").yellow()
+        );
         print_git_install_instructions();
-        return Err(anyhow::anyhow!("需要安装 Git 才能使用 Claude Code Sync"));
+        return Err(anyhow::anyhow!(tr!(
+            "需要安装 Git 才能使用 Claude Code Sync",
+            "Claude Code Sync needs Git"
+        )));
     }
 
     // Step 1: Select sync mode
     let sync_mode = Select::new(
-        "选择同步模式:",
+        &tr!("选择同步模式:", "Sync mode:"),
         vec![SyncMode::MultiDevice, SyncMode::SingleDevice],
     )
-    .with_help_message("多设备模式允许在不同电脑间同步相同项目名的对话")
+    .with_help_message(&tr!(
+        "多设备同步会合并不同电脑上同名项目的会话",
+        "Multi-device sync merges sessions of same-named projects across computers"
+    ))
     .prompt()
-    .context("取消选择同步模式")?;
+    .with_context(|| tr!("没有选择同步模式", "No sync mode selected"))?;
 
     let use_project_name_only = matches!(sync_mode, SyncMode::MultiDevice);
 
@@ -545,44 +817,61 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
     if let Ok(existing_config) = crate::filter::FilterConfig::load() {
         if existing_config.use_project_name_only != use_project_name_only {
             println!();
-            println!("{}", "⚠️  检测到同步模式变更".yellow().bold());
+            println!(
+                "{}",
+                tr!("⚠️  同步模式有变化", "⚠️  Sync mode is changing")
+                    .yellow()
+                    .bold()
+            );
             println!("{}", "─".repeat(50).dimmed());
 
             let old_mode = if existing_config.use_project_name_only {
-                "多设备同步"
+                tr!("多设备同步", "Multi-device sync")
             } else {
-                "单设备备份"
+                tr!("单设备备份", "Single-device backup")
             };
             let new_mode = if use_project_name_only {
-                "多设备同步"
+                tr!("多设备同步", "Multi-device sync")
             } else {
-                "单设备备份"
+                tr!("单设备备份", "Single-device backup")
             };
 
             println!(
-                "当前配置: {} → 新选择: {}",
-                old_mode.cyan(),
-                new_mode.green()
+                "{}",
+                tr!(
+                    "当前: {} → 改为: {}",
+                    "Current: {} → New: {}",
+                    old_mode.cyan(),
+                    new_mode.green()
+                )
             );
             println!();
             println!(
                 "{}",
-                "切换模式可能导致同步仓库中出现混合目录格式。".yellow()
+                tr!(
+                    "切换后，同步仓库里会同时存在两种目录格式。",
+                    "After switching, the sync repo may contain both directory formats."
+                )
+                .yellow()
             );
             println!(
                 "{}",
-                "建议在切换后手动清理旧格式的目录以避免数据重复。".yellow()
+                tr!(
+                    "建议手动清理旧格式的目录，避免数据重复。",
+                    "Remove the old-format directories by hand to avoid duplicates."
+                )
+                .yellow()
             );
             println!("{}", "─".repeat(50).dimmed());
             println!();
 
-            let confirm = Confirm::new("确认切换模式？")
+            let confirm = Confirm::new(&tr!("确认切换模式？", "Switch mode?"))
                 .with_default(true)
                 .prompt()
-                .context("取消确认")?;
+                .with_context(|| tr!("没有确认", "Not confirmed"))?;
 
             if !confirm {
-                return Err(anyhow::anyhow!("用户取消配置"));
+                return Err(anyhow::anyhow!(tr!("已取消设置", "Setup cancelled")));
             }
         }
     }
@@ -591,12 +880,15 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
 
     // Step 2: Select repository source
     let repo_source = Select::new(
-        "仓库来源:",
+        &tr!("仓库来源:", "Repo source:"),
         vec![RepoSource::Existing, RepoSource::CreateNew],
     )
-    .with_help_message("选择使用已有仓库还是创建新仓库")
+    .with_help_message(&tr!(
+        "用已有仓库，还是新建一个",
+        "Use an existing repo or create a new one"
+    ))
     .prompt()
-    .context("取消选择仓库来源")?;
+    .with_context(|| tr!("没有选择仓库来源", "No repo source selected"))?;
 
     let joins_existing = matches!(repo_source, RepoSource::Existing);
     let remote_url = match repo_source {
@@ -606,15 +898,21 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
 
             println!();
 
-            let repo_name = Text::new("新仓库名称:")
+            let repo_name = Text::new(&tr!("新仓库名称:", "New repo name:"))
                 .with_default("claude-code-history")
-                .with_help_message("将在你的 GitHub 账号下创建此仓库")
+                .with_help_message(&tr!(
+                    "会创建在你的 GitHub 账号下",
+                    "It is created under your GitHub account"
+                ))
                 .prompt()
-                .context("取消输入仓库名称")?;
+                .with_context(|| tr!("没有填写仓库名称", "No repo name entered"))?;
 
-            let private = Confirm::new("设为私有仓库?")
+            let private = Confirm::new(&tr!("设为私有仓库?", "Make it private?"))
                 .with_default(true)
-                .with_help_message("私有仓库只有你能访问，推荐用于存储对话历史")
+                .with_help_message(&tr!(
+                    "私有仓库只有你能访问，适合存会话",
+                    "Only you can access a private repo; recommended for sessions"
+                ))
                 .prompt()
                 .unwrap_or(true);
 
@@ -623,19 +921,23 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
         RepoSource::Existing => {
             println!();
 
-            Text::new("远程仓库地址:")
+            Text::new(&tr!("远端仓库地址:", "Remote repo URL:"))
                 .with_placeholder("https://github.com/username/claude-code-history.git")
-                .with_help_message("Git 仓库地址，用于备份和同步对话历史")
+                .with_help_message(&tr!(
+                    "用来备份和同步会话的 git 仓库",
+                    "The git repo used to back up and sync sessions"
+                ))
                 .prompt()
-                .context("取消输入远程仓库地址")?
+                .with_context(|| tr!("没有填写远端仓库地址", "No remote repo URL entered"))?
         }
     };
 
     // Validate URL
     if !is_valid_git_url(&remote_url) {
-        return Err(anyhow::anyhow!(
-            "无效的 Git URL。必须以 'https://', 'http://', 'git@' 或 'ssh://' 开头"
-        ));
+        return Err(anyhow::anyhow!(tr!(
+            "无效的 git 地址，必须以 https://、http://、git@ 或 ssh:// 开头",
+            "Invalid git URL. Must start with 'https://', 'http://', 'git@', or 'ssh://'"
+        )));
     }
 
     println!();
@@ -645,11 +947,17 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "~/claude-history-backup".to_string());
 
-    let local_path_str = Text::new("本地备份目录:")
-        .with_default(&default_path)
-        .with_help_message("对话历史将同步到此目录")
-        .prompt()
-        .context("取消输入本地目录")?;
+    let local_path_str = Text::new(&tr!(
+        "同步仓库存放位置:",
+        "Local directory for the sync repo:"
+    ))
+    .with_default(&default_path)
+    .with_help_message(&tr!(
+        "会话会同步到这个目录",
+        "Sessions are synced into this directory"
+    ))
+    .prompt()
+    .with_context(|| tr!("没有填写本机目录", "No local directory entered"))?;
 
     let local_path = expand_tilde(&local_path_str)?;
 
@@ -661,7 +969,10 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
             .is_ok_and(|url| normalize_git_url(&url) == normalize_git_url(&remote_url));
     let scope_mode = if joins_existing && !reuses_checkout {
         let current = FilterConfig::load().unwrap_or_default().sync_scope.mode;
-        Some(scope::prompt_mode(current)?.context("取消选择同步范围")?)
+        Some(
+            scope::prompt_mode(current)?
+                .with_context(|| tr!("没有选择同步范围", "No sync scope selected"))?,
+        )
     } else {
         None
     };
@@ -670,28 +981,32 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
     println!();
 
     // Show configuration summary
-    println!("{}", "📋 配置摘要".cyan().bold());
+    println!("{}", tr!("📋 设置摘要", "📋 Summary").cyan().bold());
     println!(
         "   {} {}",
-        "模式:".cyan(),
+        tr!("模式:", "Mode:").cyan(),
         if use_project_name_only {
-            "多设备同步"
+            tr!("多设备同步", "Multi-device sync")
         } else {
-            "单设备备份"
+            tr!("单设备备份", "Single-device backup")
         }
     );
-    println!("   {} {}", "远程:".cyan(), remote_url);
-    println!("   {} {}", "本地:".cyan(), local_path.display());
+    println!("   {} {}", tr!("远端:", "Remote:").cyan(), remote_url);
+    println!(
+        "   {} {}",
+        tr!("本机:", "Local:").cyan(),
+        local_path.display()
+    );
     println!();
 
     // Confirm
-    let confirm = Confirm::new("确认以上配置?")
+    let confirm = Confirm::new(&tr!("确认以上设置?", "Continue with these settings?"))
         .with_default(true)
         .prompt()
-        .context("取消确认")?;
+        .with_context(|| tr!("没有确认", "Not confirmed"))?;
 
     if !confirm {
-        println!("{}", "已取消配置。".yellow());
+        println!("{}", tr!("已取消设置。", "Setup cancelled.").yellow());
         return Ok(());
     }
 
@@ -702,28 +1017,53 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
     if local_path.exists() {
         if scm::is_repo(&local_path) {
             // It's already a git repo — check if it's the same remote
-            let existing_scm = scm::open(&local_path).context("无法打开已有仓库")?;
+            let existing_scm = scm::open(&local_path)
+                .with_context(|| tr!("无法打开已有仓库", "Cannot open the existing repo"))?;
             let existing_remote = existing_scm.get_remote_url("origin").unwrap_or_default();
 
             let remote_matches =
                 normalize_git_url(&existing_remote) == normalize_git_url(&remote_url);
 
             if remote_matches {
-                println!("{}", "📦 检测到已有仓库，正在拉取最新变更...".cyan());
+                println!(
+                    "{}",
+                    tr!(
+                        "📦 本机已有这个仓库，正在拉取更新...",
+                        "📦 Repo already here, pulling the latest changes..."
+                    )
+                    .cyan()
+                );
                 let branch = existing_scm
                     .current_branch()
                     .unwrap_or_else(|_| "main".to_string());
                 existing_scm.pull("origin", &branch).ok(); // best-effort pull
             } else {
-                println!("{}", "⚠️  目标目录已存在一个不同的仓库".yellow().bold());
-                println!("   已有远程: {}", existing_remote);
-                println!("   新的远程: {}", remote_url);
+                println!(
+                    "{}",
+                    tr!(
+                        "⚠️  目标目录里是另一个仓库",
+                        "⚠️  The target directory holds a different repo"
+                    )
+                    .yellow()
+                    .bold()
+                );
+                println!(
+                    "{}",
+                    tr!("   现有远端: {}", "   Existing remote: {}", existing_remote)
+                );
+                println!(
+                    "{}",
+                    tr!("   新的远端: {}", "   New remote: {}", remote_url)
+                );
                 println!();
 
                 if !confirm_overwrite_and_clone(
                     &local_path,
                     &remote_url,
-                    "是否删除已有仓库并重新克隆?",
+                    &tr!(
+                        "是否删除已有仓库并重新克隆?",
+                        "Delete the existing repo and clone again?"
+                    ),
                     clone_mode,
                 )? {
                     return Ok(());
@@ -738,17 +1078,34 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
             if is_empty {
                 // Empty directory — remove it so clone can proceed
                 std::fs::remove_dir(&local_path).ok();
-                println!("{}", "📥 正在克隆仓库...".cyan());
+                println!(
+                    "{}",
+                    tr!("📥 正在克隆仓库...", "📥 Cloning the repo...").cyan()
+                );
                 clone_with_retry(&remote_url, &local_path, clone_mode)?;
             } else {
-                println!("{}", "⚠️  目标目录已存在且不是 Git 仓库".yellow().bold());
-                println!("   路径: {}", local_path.display());
+                println!(
+                    "{}",
+                    tr!(
+                        "⚠️  目标目录已存在，且不是 git 仓库",
+                        "⚠️  The target directory exists and is not a git repo"
+                    )
+                    .yellow()
+                    .bold()
+                );
+                println!(
+                    "{}",
+                    tr!("   路径: {}", "   Path: {}", local_path.display())
+                );
                 println!();
 
                 if !confirm_overwrite_and_clone(
                     &local_path,
                     &remote_url,
-                    "是否删除该目录并重新克隆?",
+                    &tr!(
+                        "是否删除该目录并重新克隆?",
+                        "Delete this directory and clone again?"
+                    ),
                     clone_mode,
                 )? {
                     return Ok(());
@@ -756,15 +1113,18 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
             }
         }
     } else {
-        println!("{}", "📥 正在克隆仓库...".cyan());
+        println!(
+            "{}",
+            tr!("📥 正在克隆仓库...", "📥 Cloning the repo...").cyan()
+        );
         clone_with_retry(&remote_url, &local_path, clone_mode)?;
     }
 
-    println!("{}", "✓ 仓库克隆成功".green());
+    println!("{}", tr!("✓ 仓库已就绪", "✓ Repo ready").green());
 
     // Step 5: Initialize sync state
     sync::init_from_onboarding(&local_path, Some(&remote_url), true)
-        .context("初始化同步状态失败")?;
+        .with_context(|| tr!("初始化同步状态失败", "Failed to initialize the sync state"))?;
 
     let mut sync_scope = FilterConfig::load().unwrap_or_default().sync_scope;
     if let Some(mode) = scope_mode {
@@ -779,23 +1139,35 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
     }
 
     // Step 6: Filter preferences
-    let exclude_attachments = Confirm::new("是否排除文件附件 (图片、PDF 等)?")
-        .with_default(true)
-        .with_help_message("仅同步 .jsonl 对话文件，排除附件可减少存储空间")
-        .prompt()
-        .unwrap_or(true);
+    let exclude_attachments = Confirm::new(&tr!(
+        "不同步附件 (图片、PDF 等)?",
+        "Exclude attachments (images, PDFs, etc.)?"
+    ))
+    .with_default(true)
+    .with_help_message(&tr!(
+        "只同步 .jsonl 会话文件，节省空间",
+        "Syncs only .jsonl session files and saves space"
+    ))
+    .prompt()
+    .unwrap_or(true);
 
-    let exclude_old = Confirm::new("是否排除旧对话?")
+    let exclude_old = Confirm::new(&tr!("不同步较旧的会话?", "Exclude old sessions?"))
         .with_default(false)
-        .with_help_message("仅同步近期修改的对话")
+        .with_help_message(&tr!(
+            "只同步近期有改动的会话",
+            "Syncs only recently modified sessions"
+        ))
         .prompt()
         .unwrap_or(false);
 
     let exclude_older_than_days = if exclude_old {
-        let days_str = Text::new("排除多少天前的对话:")
-            .with_default("30")
-            .prompt()
-            .unwrap_or_else(|_| "30".to_string());
+        let days_str = Text::new(&tr!(
+            "不同步超过多少天的会话:",
+            "Exclude sessions older than (days):"
+        ))
+        .with_default("30")
+        .prompt()
+        .unwrap_or_else(|_| "30".to_string());
 
         days_str.parse::<u32>().ok()
     } else {
@@ -813,9 +1185,12 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
 
     // Step 7: Configure config sync (settings.json, CLAUDE.md, etc.)
     println!();
-    let sync_config = Confirm::new("是否同步配置文件？")
+    let sync_config = Confirm::new(&tr!("是否同步配置文件？", "Sync configuration files?"))
         .with_default(true)
-        .with_help_message("同步 settings.json、CLAUDE.md 等配置到远程仓库")
+        .with_help_message(&tr!(
+            "把 settings.json、CLAUDE.md 等配置同步到远端仓库",
+            "Syncs settings.json, CLAUDE.md and so on to the remote repo"
+        ))
         .prompt()
         .unwrap_or(true);
 
@@ -825,30 +1200,48 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
     if sync_config {
         // Let user choose what to sync
         println!();
-        println!("{}", "选择需要同步的配置项:".cyan());
+        println!(
+            "{}",
+            tr!("选择要同步的配置:", "Choose what to sync:").cyan()
+        );
 
-        filter_config.config_sync.sync_settings =
-            Confirm::new("  同步 settings.json (权限、模型配置)?")
-                .with_default(true)
+        filter_config.config_sync.sync_settings = Confirm::new(&tr!(
+            "  同步 settings.json (权限、模型配置)?",
+            "  Sync settings.json (permissions, model)?"
+        ))
+        .with_default(true)
+        .prompt()
+        .unwrap_or(true);
+
+        filter_config.config_sync.sync_claude_md = Confirm::new(&tr!(
+            "  同步 CLAUDE.md (用户指令)?",
+            "  Sync CLAUDE.md (user instructions)?"
+        ))
+        .with_default(true)
+        .prompt()
+        .unwrap_or(true);
+
+        filter_config.config_sync.sync_hooks =
+            Confirm::new(&tr!("  同步 hooks 脚本?", "  Sync hook scripts?"))
+                .with_default(false)
+                .with_help_message(&tr!(
+                    "hooks 里的路径换一台设备可能不可用",
+                    "Paths in hooks may not work on other platforms"
+                ))
                 .prompt()
-                .unwrap_or(true);
+                .unwrap_or(false);
 
-        filter_config.config_sync.sync_claude_md = Confirm::new("  同步 CLAUDE.md (用户指令)?")
-            .with_default(true)
-            .prompt()
-            .unwrap_or(true);
-
-        filter_config.config_sync.sync_hooks = Confirm::new("  同步 hooks (钩子脚本)?")
-            .with_default(false)
-            .with_help_message("注意: hooks 路径可能不跨平台兼容")
-            .prompt()
-            .unwrap_or(false);
-
-        filter_config.config_sync.sync_skills_list = Confirm::new("  同步 skills/plugins 列表?")
-            .with_default(true)
-            .with_help_message("仅同步列表，需要在每台设备手动安装")
-            .prompt()
-            .unwrap_or(true);
+        filter_config.config_sync.sync_skills_list = Confirm::new(&tr!(
+            "  同步 skills/plugins 列表?",
+            "  Sync the skills/plugins list?"
+        ))
+        .with_default(true)
+        .with_help_message(&tr!(
+            "只同步列表，每台设备要自己安装",
+            "Syncs only the list; install them on each device yourself"
+        ))
+        .prompt()
+        .unwrap_or(true);
     }
 
     let selected_use_project_name_only = filter_config.use_project_name_only;
@@ -867,21 +1260,24 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
         current.sync_scope = sync_scope;
         Ok(())
     })
-    .context("保存配置失败")?;
-    println!("{}", "✓ 配置已保存".green());
+    .with_context(|| tr!("保存设置失败", "Failed to save the settings"))?;
+    println!("{}", tr!("✓ 设置已保存", "✓ Settings saved").green());
 
     // Step 8: Optional initial sync. The configuration must already be on disk:
     // sync reads it from there, not from this wizard.
     if !skip_sync {
-        let do_sync = Confirm::new("是否立即同步?")
+        let do_sync = Confirm::new(&tr!("现在同步?", "Sync now?"))
             .with_default(true)
-            .with_help_message("将本地对话历史推送到远程仓库")
+            .with_help_message(&tr!(
+                "先从远端拉取，再推送本机会话",
+                "Pulls from the remote, then pushes local sessions"
+            ))
             .prompt()
             .unwrap_or(false);
 
         if do_sync {
             println!();
-            println!("{}", "🔄 正在同步...".cyan());
+            println!("{}", tr!("🔄 正在同步...", "🔄 Syncing...").cyan());
 
             match sync::sync_bidirectional(
                 None,
@@ -892,13 +1288,22 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
                 crate::VerbosityLevel::Normal,
             ) {
                 Ok(()) => {
-                    println!("{}", "✓ 同步完成".green());
+                    println!("{}", tr!("✓ 同步完成", "✓ Sync complete").green());
                 }
                 Err(e) => {
-                    println!("{} {}", "⚠️  同步时出现问题:".yellow(), e);
+                    println!(
+                        "{} {}",
+                        tr!("⚠️  同步没有完成:", "⚠️  Sync did not finish:").yellow(),
+                        e
+                    );
                     println!(
                         "{}",
-                        format!("   可以稍后使用 '{} sync' 重试", BINARY_NAME).yellow()
+                        tr!(
+                            "   可以稍后运行 '{} sync' 重试",
+                            "   Run '{} sync' later to retry",
+                            BINARY_NAME
+                        )
+                        .yellow()
                     );
                 }
             }
@@ -908,19 +1313,54 @@ pub fn handle_setup(skip_sync: bool) -> Result<()> {
     // Step 9: How this device keeps itself in sync
     println!();
     if let Err(error) = crate::handlers::automate::choose_sync_method() {
-        println!("{} {:#}", "⚠️  同步方式设置失败:".yellow(), error);
-        println!("   可以稍后运行 '{BINARY_NAME} automate' 重试");
+        println!(
+            "{} {:#}",
+            tr!(
+                "⚠️  同步方式设置失败:",
+                "⚠️  Failed to set the sync method:"
+            )
+            .yellow(),
+            error
+        );
+        println!(
+            "{}",
+            tr!(
+                "   可以稍后运行 '{BINARY_NAME} automate' 重试",
+                "   Run '{BINARY_NAME} automate' later to retry"
+            )
+        );
     }
 
     println!();
     println!("{}", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".green());
-    println!("{}", "🎉 配置完成！".green().bold());
+    println!("{}", tr!("🎉 设置完成", "🎉 Setup complete").green().bold());
     println!();
 
-    println!("{}", "常用命令:".cyan());
-    println!("   {} - 双向同步", format!("{BINARY_NAME} sync").bold());
-    println!("   {} - 查看状态", format!("{BINARY_NAME} status").bold());
-    println!("   {} - 更改同步方式", format!("{BINARY_NAME} automate").bold());
+    println!("{}", tr!("常用命令:", "Common commands:").cyan());
+    println!(
+        "{}",
+        tr!(
+            "   {} - 双向同步",
+            "   {} - pull, then push",
+            format!("{BINARY_NAME} sync").bold()
+        )
+    );
+    println!(
+        "{}",
+        tr!(
+            "   {} - 查看状态",
+            "   {} - show the status",
+            format!("{BINARY_NAME} status").bold()
+        )
+    );
+    println!(
+        "{}",
+        tr!(
+            "   {} - 更改同步方式",
+            "   {} - change the sync method",
+            format!("{BINARY_NAME} automate").bold()
+        )
+    );
     println!();
 
     Ok(())

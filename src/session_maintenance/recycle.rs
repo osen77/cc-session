@@ -12,6 +12,7 @@ use crate::path_security::{
 };
 use crate::session_cache::fingerprint_file;
 use crate::session_model::SessionSource;
+use crate::tr;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::fs::{self, File};
@@ -126,7 +127,10 @@ pub(crate) fn recycle_session(
     )?;
     store.transaction(|locked| {
         if locked.state.pending.is_some() {
-            anyhow::bail!("cannot recycle while another maintenance operation is pending")
+            anyhow::bail!(tr!(
+                "有维护操作尚未完成，暂时不能回收",
+                "cannot recycle while another maintenance operation is pending"
+            ))
         }
         let key = identity_key(&requested.identity);
         let entry = locked
@@ -278,18 +282,24 @@ pub(crate) fn clean_session(
     )?;
     store.transaction(|locked| {
         if locked.state.pending.is_some() {
-            anyhow::bail!("cannot recycle while another maintenance operation is pending")
+            anyhow::bail!(tr!(
+                "有维护操作尚未完成，暂时不能回收",
+                "cannot recycle while another maintenance operation is pending"
+            ))
         }
         let key = identity_key(&requested.identity);
         let previous = locked.state.entries.get(&key).cloned();
         if previous.as_ref().is_some_and(|entry| entry.keep) {
-            anyhow::bail!("session {key} is marked keep")
+            anyhow::bail!(tr!("会话 {key} 已标记保留", "session {key} is marked keep"))
         }
         if previous
             .as_ref()
             .is_some_and(|entry| entry.lifecycle == LifecycleState::Recycled)
         {
-            anyhow::bail!("session {key} already has a recycled copy")
+            anyhow::bail!(tr!(
+                "回收区已有会话 {key}",
+                "session {key} already has a recycled copy"
+            ))
         }
 
         validate_directory_root(&location.root)?;
@@ -420,7 +430,10 @@ pub(crate) fn restore_session(
     )?;
     store.transaction(|locked| {
         if locked.state.pending.is_some() {
-            anyhow::bail!("cannot restore while another maintenance operation is pending")
+            anyhow::bail!(tr!(
+                "有维护操作尚未完成，暂时不能恢复",
+                "cannot restore while another maintenance operation is pending"
+            ))
         }
         let key = identity_key(&requested.identity);
         let entry = locked
@@ -469,7 +482,12 @@ pub(crate) fn restore_session(
         let destination = location.path()?;
         if path_is_regular(&destination)? {
             verify_regular_fingerprint_within_root(source_root, &destination, &entry.fingerprint)
-                .with_context(|| format!("restore conflict: destination differs for {key}"))?;
+                .with_context(|| {
+                tr!(
+                    "恢复冲突：{key} 的目标位置已有不同内容",
+                    "restore conflict: destination differs for {key}"
+                )
+            })?;
         } else {
             prepare_regular_file_destination(source_root, &location.relative)?;
         }
@@ -486,10 +504,11 @@ pub(crate) fn restore_session(
         if let Some(recycled) = &recycled_directory {
             location.sidecar()?;
             if let Some(conflict) = sidecar::first_conflict(recycled, &directory)? {
-                anyhow::bail!(
+                anyhow::bail!(tr!(
+                    "恢复冲突：{} 已有不同内容",
                     "restore conflict: {} already holds different content",
                     conflict.display()
-                );
+                ));
             }
             needed = needed.saturating_add(sidecar::tree_stats(recycled)?.bytes);
         }

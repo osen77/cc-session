@@ -8,7 +8,8 @@ use anyhow::{bail, Context, Result};
 use colored::Colorize;
 use inquire::{Confirm, Text};
 
-use crate::nav_select::{NavOutcome, NavSelect};
+use crate::nav_select::{pad_to_width, NavOutcome, NavSelect};
+use crate::tr;
 use serde_json::json;
 #[cfg(test)]
 use std::cell::RefCell;
@@ -87,7 +88,10 @@ fn ensure_restore_source_supported(source: SessionSourceFilter) -> Result<()> {
     if source.includes_claude() {
         Ok(())
     } else {
-        anyhow::bail!("Restore is only supported for Claude sessions")
+        anyhow::bail!(tr!(
+            "只能恢复 Claude 会话",
+            "Restore is only supported for Claude sessions"
+        ))
     }
 }
 
@@ -165,10 +169,11 @@ fn ensure_can_rename(session: &SessionSummary) -> Result<()> {
     if source.capabilities().can_rename {
         Ok(())
     } else {
-        anyhow::bail!(
+        anyhow::bail!(tr!(
+            "{} 会话是只读的，不能改标题",
             "{} sessions are read-only and cannot be renamed",
             source.label()
-        )
+        ))
     }
 }
 
@@ -177,10 +182,11 @@ fn ensure_can_delete(session: &SessionSummary) -> Result<()> {
     if source.capabilities().can_delete {
         Ok(())
     } else {
-        anyhow::bail!(
+        anyhow::bail!(tr!(
+            "{} 会话是只读的，不能删除",
             "{} sessions are read-only and cannot be deleted",
             source.label()
-        )
+        ))
     }
 }
 
@@ -353,12 +359,12 @@ fn lifecycle_for_summary(summary: &SessionSummary, visibility: &VisibilityIndex)
         .unwrap_or(LifecycleState::Visible)
 }
 
-fn visibility_prefix(summary: &SessionSummary, visibility: &VisibilityIndex) -> &'static str {
+fn visibility_prefix(summary: &SessionSummary, visibility: &VisibilityIndex) -> String {
     match lifecycle_for_summary(summary, visibility) {
-        LifecycleState::Hidden => "[hidden]",
-        LifecycleState::Recycled => "[recycled]",
-        LifecycleState::PurgedLocal => "[purged_local]",
-        LifecycleState::Visible => "",
+        LifecycleState::Hidden => tr!("[已隐藏]", "[hidden]"),
+        LifecycleState::Recycled => tr!("[回收区]", "[recycled]"),
+        LifecycleState::PurgedLocal => tr!("[本机已清除]", "[purged_local]"),
+        LifecycleState::Visible => String::new(),
     }
 }
 
@@ -627,7 +633,8 @@ where
     F: FnMut(&str),
 {
     if let Some(message) = scan_warning_message(diagnostics) {
-        writer(&format!(
+        writer(&tr!(
+            "警告: {message}。加 --debug 运行，再查看 ccs 日志。",
             "WARNING: {message}. Run with --debug and inspect the ccs log for details."
         ));
     }
@@ -657,10 +664,11 @@ fn scan_summaries_for_interactive(
 fn scan_summaries_for_mutation(result: SessionScanResult) -> Result<Vec<SessionSummary>> {
     emit_scan_warning(&result.diagnostics);
     if result.diagnostics.degraded() {
-        anyhow::bail!(
+        anyhow::bail!(tr!(
+            "会话没有扫描完整，未做任何改动：{}",
             "session mutation aborted because the source scan was incomplete: {}",
             result.diagnostics.summary_line()
-        );
+        ));
     }
     Ok(result.summaries)
 }
@@ -2291,10 +2299,21 @@ fn append_custom_title_entry(file_path: &Path, session_id: &str, new_title: &str
     let mut file = fs::OpenOptions::new()
         .append(true)
         .open(file_path)
-        .with_context(|| format!("Failed to open file: {}", file_path.display()))?;
+        .with_context(|| {
+            tr!(
+                "打不开文件：{}",
+                "Failed to open file: {}",
+                file_path.display()
+            )
+        })?;
 
-    writeln!(file, "{}", serde_json::to_string(&entry)?)
-        .with_context(|| format!("Failed to write to file: {}", file_path.display()))?;
+    writeln!(file, "{}", serde_json::to_string(&entry)?).with_context(|| {
+        tr!(
+            "写入文件失败：{}",
+            "Failed to write to file: {}",
+            file_path.display()
+        )
+    })?;
 
     Ok(())
 }
@@ -2318,8 +2337,13 @@ fn delete_local_session(session: &SessionSummary) -> Result<()> {
 /// This is a private low-level file operation: it removes the `.jsonl` file
 /// and does not touch the sync repo, write a tombstone, or commit.
 fn delete_session_file(file_path: &Path) -> Result<()> {
-    fs::remove_file(file_path)
-        .with_context(|| format!("Failed to delete file: {}", file_path.display()))?;
+    fs::remove_file(file_path).with_context(|| {
+        tr!(
+            "删除文件失败：{}",
+            "Failed to delete file: {}",
+            file_path.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -2503,10 +2527,14 @@ pub fn delete_session_with_commit(session: &SessionSummary, reason: DeleteReason
     let _repo_lock = match crate::sync::repo_lock::RepoLock::acquire(&state.sync_repo_path)? {
         crate::sync::repo_lock::RepoLockOutcome::Acquired(lock) => lock,
         crate::sync::repo_lock::RepoLockOutcome::Busy => {
-            bail!("另一个同步正在进行，未删除会话；请稍后重试")
+            bail!(tr!(
+                "另一个同步正在进行，未删除会话；请稍后重试",
+                "Another sync is running; the session was not deleted. Try again later"
+            ))
         }
     };
-    crate::sync::scope::ensure_files(&state, &filter, [repo_rel.clone()]).context("未删除会话")?;
+    crate::sync::scope::ensure_files(&state, &filter, [repo_rel.clone()])
+        .with_context(|| tr!("未删除会话", "The session was not deleted"))?;
 
     let projects_dir = state.sync_repo_path.join(&filter.sync_subdirectory);
     // Validate the untrusted sync root before changing the local file. This
@@ -2668,17 +2696,20 @@ fn project_menu_label(project: &ProjectSummary) -> String {
         .last_activity
         .as_ref()
         .map(|t| format_relative_time(t))
-        .unwrap_or_else(|| "Unknown".to_string());
-    format!(
-        "{:<30} {:>3} sessions  {}",
-        project.name, project.session_count, time
+        .unwrap_or_else(|| tr!("未知", "Unknown"));
+    tr!(
+        "{} {:>3} 个会话  {}",
+        "{} {:>3} sessions  {}",
+        pad_to_width(&project.name, 30),
+        project.session_count,
+        time
     )
 }
 
 /// Show project selection menu
 fn show_project_menu(projects: &[ProjectSummary]) -> Result<ProjectMenuChoice> {
     if projects.is_empty() {
-        println!("{}", "No projects found.".yellow());
+        println!("{}", tr!("没有找到项目。", "No projects found.").yellow());
         return Ok(ProjectMenuChoice::Exit);
     }
 
@@ -2688,12 +2719,15 @@ fn show_project_menu(projects: &[ProjectSummary]) -> Result<ProjectMenuChoice> {
     // Listed projects, the folded ones (found by typing), the row that opens them, Exit.
     let mut options = labels.clone();
     if folded > 0 {
-        options.push(format!("Single-session projects ({folded})"));
+        options.push(tr!(
+            "只有一个会话的项目 ({folded})",
+            "Single-session projects ({folded})"
+        ));
     }
-    options.push("Exit".to_string());
+    options.push(tr!("退出", "Exit"));
 
     loop {
-        let menu = NavSelect::new("Select a project:", options.clone())
+        let menu = NavSelect::new(tr!("选择项目:", "Select a project:"), options.clone())
             .with_folded(rows.listed..rows.projects.len());
         match menu.prompt()? {
             NavOutcome::Selected(idx) if idx < rows.projects.len() => {
@@ -2701,7 +2735,10 @@ fn show_project_menu(projects: &[ProjectSummary]) -> Result<ProjectMenuChoice> {
             }
             NavOutcome::Selected(idx) if folded > 0 && idx == rows.projects.len() => {
                 let menu = NavSelect::new(
-                    "Select a single-session project:",
+                    tr!(
+                        "选择只有一个会话的项目:",
+                        "Select a single-session project:"
+                    ),
                     labels[rows.listed..].to_vec(),
                 );
                 match menu.prompt()? {
@@ -2724,9 +2761,9 @@ fn build_session_menu_options(
     filtered_count: usize,
     cleanup_enabled: bool,
 ) -> Vec<String> {
-    let search_option = "Search sessions...".to_string();
-    let switch_option = "Switch project".to_string();
-    let exit_option = "Exit".to_string();
+    let search_option = tr!("搜索会话...", "Search sessions...");
+    let switch_option = tr!("切换项目", "Switch project");
+    let exit_option = tr!("退出", "Exit");
 
     let mut options: Vec<String> = Vec::with_capacity(sessions.len() + 4);
     options.push(search_option);
@@ -2737,19 +2774,21 @@ fn build_session_menu_options(
         .unwrap_or(false);
     for (i, s) in sessions.iter().enumerate() {
         if has_mixed_sources {
-            options.push(format!(
-                "[{:>2}] {} {:<37} {:>3} msgs  {}",
+            options.push(tr!(
+                "[{:>2}] {} {} {:>3} 条  {}",
+                "[{:>2}] {} {} {:>3} msgs  {}",
                 i + 1,
                 source_label(&s.source),
-                s.display_title(37),
+                pad_to_width(&s.display_title(37), 37),
                 s.message_count,
                 s.relative_time()
             ));
         } else {
-            options.push(format!(
-                "[{:>2}] {:<40} {:>3} msgs  {}",
+            options.push(tr!(
+                "[{:>2}] {} {:>3} 条  {}",
+                "[{:>2}] {} {:>3} msgs  {}",
                 i + 1,
-                s.display_title(40),
+                pad_to_width(&s.display_title(40), 40),
                 s.message_count,
                 s.relative_time()
             ));
@@ -2758,9 +2797,9 @@ fn build_session_menu_options(
 
     if cleanup_enabled {
         let cleanup_option = if filtered_count > 0 {
-            format!("Cleanup [{}]", filtered_count)
+            tr!("清理 [{}]", "Cleanup [{}]", filtered_count)
         } else {
-            "Cleanup [0]".to_string()
+            tr!("清理 [0]", "Cleanup [0]")
         };
         options.push(cleanup_option);
     }
@@ -2812,21 +2851,28 @@ fn show_session_menu(
 ) -> Result<SessionMenuChoice> {
     println!();
     println!(
-        "{} {} - {} sessions",
-        "Project:".cyan().bold(),
-        project.name.bold(),
-        sessions.len()
+        "{}",
+        tr!(
+            "{} {} - {} 个会话",
+            "{} {} - {} sessions",
+            tr!("项目:", "Project:").cyan().bold(),
+            project.name.bold(),
+            sessions.len()
+        )
     );
     println!();
 
     if sessions.is_empty() {
-        println!("{}", "No sessions found in this project.".yellow());
+        println!(
+            "{}",
+            tr!("这个项目没有会话。", "No sessions found in this project.").yellow()
+        );
         return Ok(SessionMenuChoice::SwitchProject);
     }
 
     let options = build_session_menu_options(sessions, filtered_count, cleanup_enabled);
 
-    match NavSelect::new("Select a session:", options).prompt()? {
+    match NavSelect::new(tr!("选择会话:", "Select a session:"), options).prompt()? {
         NavOutcome::Selected(idx) => Ok(
             match session_menu_slot(idx, sessions.len(), cleanup_enabled) {
                 SessionMenuSlot::Search => SessionMenuChoice::Search,
@@ -2911,17 +2957,24 @@ fn show_search_results(
 ) -> Result<SessionMenuChoice> {
     println!();
     println!(
-        "{} Found {} sessions matching \"{}\"",
-        "Search:".cyan().bold(),
-        results.len(),
-        keyword
+        "{}",
+        tr!(
+            "{} {} 个会话包含 \"{}\"",
+            "{} Found {} sessions matching \"{}\"",
+            tr!("搜索:", "Search:").cyan().bold(),
+            results.len(),
+            keyword
+        )
     );
     println!();
 
     if results.is_empty() {
-        println!("{}", "No matching sessions found.".yellow());
+        println!(
+            "{}",
+            tr!("没有匹配的会话。", "No matching sessions found.").yellow()
+        );
         // Wait for user input
-        let _ = Text::new("Press Enter to continue...")
+        let _ = Text::new(&tr!("按回车继续...", "Press Enter to continue..."))
             .with_help_message("")
             .prompt();
         return Ok(SessionMenuChoice::SwitchProject);
@@ -2936,12 +2989,16 @@ fn show_search_results(
             format!("{}, ", session.project_name)
         };
         println!(
-            "{} {} ({}{} msgs, {})",
-            format!("[{:>2}]", i + 1).cyan(),
-            session.display_title(50).bold(),
-            project,
-            session.message_count,
-            session.relative_time()
+            "{}",
+            tr!(
+                "{} {} ({}{} 条，{})",
+                "{} {} ({}{} msgs, {})",
+                format!("[{:>2}]", i + 1).cyan(),
+                session.display_title(50).bold(),
+                project,
+                session.message_count,
+                session.relative_time()
+            )
         );
         // Show first 2 matched snippets
         for snippet in snippets.iter().take(2) {
@@ -2950,7 +3007,12 @@ fn show_search_results(
         if snippets.len() > 2 {
             println!(
                 "     {}",
-                format!("... and {} more matches", snippets.len() - 2).dimmed()
+                tr!(
+                    "... 另有 {} 处命中",
+                    "... and {} more matches",
+                    snippets.len() - 2
+                )
+                .dimmed()
             );
         }
     }
@@ -2961,11 +3023,11 @@ fn show_search_results(
         .enumerate()
         .map(|(i, (s, _))| format!("[{:>2}] {}", i + 1, s.display_title(50),))
         .collect();
-    options.push("Back to session list".to_string());
+    options.push(tr!("返回会话列表", "Back to session list"));
 
     // SwitchProject is reused as "back to the session list" here: the search
     // branch of the interactive loop falls through and re-renders it.
-    match NavSelect::new("Select a session:", options).prompt()? {
+    match NavSelect::new(tr!("选择会话:", "Select a session:"), options).prompt()? {
         NavOutcome::Selected(idx) if idx < results.len() => {
             Ok(SessionMenuChoice::Select(results[idx].0.clone()))
         }
@@ -2980,7 +3042,7 @@ fn show_action_menu(session: &SessionSummary) -> Result<ActionChoice> {
     println!();
     println!(
         "{} {}",
-        "Selected:".cyan().bold(),
+        tr!("已选会话:", "Selected:").cyan().bold(),
         session.display_title(60).bold()
     );
     println!();
@@ -2988,25 +3050,22 @@ fn show_action_menu(session: &SessionSummary) -> Result<ActionChoice> {
     let source = session.source_kind()?;
     let actions = action_choices_for_source(source);
     let open_label = match source {
-        SessionSource::Omp => "Open in OMP",
-        SessionSource::Agy => "Open in Agy",
-        _ => "Open in Claude",
+        SessionSource::Omp => tr!("在 OMP 中打开", "Open in OMP"),
+        SessionSource::Agy => tr!("在 Agy 中打开", "Open in Agy"),
+        _ => tr!("在 Claude 中打开", "Open in Claude"),
     };
     let labels: Vec<String> = actions
         .iter()
-        .map(|action| {
-            match action {
-                ActionChoice::OpenInEditor => open_label,
-                ActionChoice::ViewDetails => "View details",
-                ActionChoice::Rename => "Rename session",
-                ActionChoice::Delete => "Delete session",
-                ActionChoice::Back => "Back to session list",
-            }
-            .to_string()
+        .map(|action| match action {
+            ActionChoice::OpenInEditor => open_label.clone(),
+            ActionChoice::ViewDetails => tr!("查看详情", "View details"),
+            ActionChoice::Rename => tr!("修改标题", "Rename session"),
+            ActionChoice::Delete => tr!("删除会话", "Delete session"),
+            ActionChoice::Back => tr!("返回会话列表", "Back to session list"),
         })
         .collect();
 
-    match NavSelect::new("Choose an action:", labels).prompt()? {
+    match NavSelect::new(tr!("选择操作:", "Choose an action:"), labels).prompt()? {
         NavOutcome::Selected(idx) => Ok(actions[idx]),
         NavOutcome::Back | NavOutcome::Cancel => Ok(ActionChoice::Back),
     }
@@ -3016,56 +3075,69 @@ fn show_action_menu(session: &SessionSummary) -> Result<ActionChoice> {
 fn show_session_details(session: &SessionSummary) -> Result<()> {
     println!();
     println!("{}", "=".repeat(60).cyan());
-    println!("{}", "Session Details".cyan().bold());
+    println!("{}", tr!("会话详情", "Session Details").cyan().bold());
     println!("{}", "=".repeat(60).cyan());
     println!();
 
-    println!("{:<15} {}", "Title:".bold(), session.title);
-    println!("{:<15} {}", "Project:".bold(), session.project_name);
-    println!("{:<15} {}", "Session ID:".bold(), session.session_id);
+    let label = |text: String| pad_to_width(&text, 15).bold();
+    println!("{} {}", label(tr!("标题:", "Title:")), session.title);
     println!(
-        "{:<15} {} (User: {}, Assistant: {})",
-        "Messages:".bold(),
-        session.message_count,
-        session.user_message_count,
-        session.assistant_message_count
+        "{} {}",
+        label(tr!("项目:", "Project:")),
+        session.project_name
     );
     println!(
-        "{:<15} {}",
-        "Created:".bold(),
+        "{} {}",
+        label(tr!("会话 ID:", "Session ID:")),
+        session.session_id
+    );
+    println!(
+        "{}",
+        tr!(
+            "{} {}（用户 {}，助手 {}）",
+            "{} {} (User: {}, Assistant: {})",
+            label(tr!("消息:", "Messages:")),
+            session.message_count,
+            session.user_message_count,
+            session.assistant_message_count
+        )
+    );
+    println!(
+        "{} {}",
+        label(tr!("创建时间:", "Created:")),
         session
             .first_timestamp
             .as_ref()
             .map(|t| format_relative_time(t))
-            .unwrap_or_else(|| "Unknown".to_string())
+            .unwrap_or_else(|| tr!("未知", "Unknown"))
     );
     println!(
-        "{:<15} {}",
-        "Last Activity:".bold(),
+        "{} {}",
+        label(tr!("最近活动:", "Last Activity:")),
         session.relative_time()
     );
     println!(
-        "{:<15} {:.2} KB",
-        "File Size:".bold(),
+        "{} {:.2} KB",
+        label(tr!("文件大小:", "File Size:")),
         session.file_size as f64 / 1024.0
     );
     println!(
-        "{:<15} {}",
-        "File Path:".bold(),
+        "{} {}",
+        label(tr!("文件路径:", "File Path:")),
         session.file_path.display()
     );
 
     // Show conversation (both user and assistant messages)
     println!();
     println!("{}", "-".repeat(60).cyan());
-    println!("{}", "Conversation".cyan().bold());
+    println!("{}", tr!("对话内容", "Conversation").cyan().bold());
     println!("{}", "-".repeat(60).cyan());
 
     let messages = collect_display_messages_for_summary(session, true);
 
     if messages.is_empty() {
         println!();
-        println!("{}", "(No messages found)".dimmed());
+        println!("{}", tr!("（没有消息）", "(No messages found)").dimmed());
     } else {
         for m in &messages {
             println!();
@@ -3077,8 +3149,8 @@ fn show_session_details(session: &SessionSummary) -> Result<()> {
                 .unwrap_or_default();
 
             let role_label = match m.role.as_str() {
-                "user" => "[User]".green().bold(),
-                "assistant" => "[Assistant]".blue().bold(),
+                "user" => tr!("[用户]", "[User]").green().bold(),
+                "assistant" => tr!("[助手]", "[Assistant]").blue().bold(),
                 _ => format!("[{}]", m.role).normal(),
             };
 
@@ -3100,7 +3172,7 @@ fn show_session_details(session: &SessionSummary) -> Result<()> {
     println!();
 
     // Wait for user input
-    let _ = Text::new("Press Enter to continue...")
+    let _ = Text::new(&tr!("按回车继续...", "Press Enter to continue..."))
         .with_help_message("")
         .prompt();
 
@@ -3114,8 +3186,13 @@ fn load_user_data() -> Result<UserData> {
         return Ok(UserData::default());
     }
     let content = fs::read_to_string(&path)?;
-    let data: UserData = serde_json::from_str(&content)
-        .with_context(|| format!("Failed to parse user data: {}", path.display()))?;
+    let data: UserData = serde_json::from_str(&content).with_context(|| {
+        tr!(
+            "用户数据文件解析失败：{}",
+            "Failed to parse user data: {}",
+            path.display()
+        )
+    })?;
     Ok(data)
 }
 
@@ -3124,8 +3201,13 @@ fn save_user_data(data: &UserData) -> Result<()> {
     let path = ConfigManager::user_data_path()?;
     let content =
         serde_json::to_string_pretty(data).with_context(|| "Failed to serialize user data")?;
-    fs::write(&path, content)
-        .with_context(|| format!("Failed to write user data: {}", path.display()))?;
+    fs::write(&path, content).with_context(|| {
+        tr!(
+            "写入用户数据失败：{}",
+            "Failed to write user data: {}",
+            path.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -3162,9 +3244,12 @@ fn open_in_editor(session: &SessionSummary) -> Result<bool> {
     }
 
     println!();
-    let cmd = Text::new("Command to execute:")
+    let cmd = Text::new(&tr!("要执行的命令:", "Command to execute:"))
         .with_initial_value(&initial_cmd)
-        .with_help_message("Edit the command if needed. Use {session_id} and {path} as placeholders. Press Enter to execute")
+        .with_help_message(&tr!(
+            "可以修改命令，{{session_id}} 和 {{path}} 是占位符；回车执行",
+            "Edit the command if needed. Use {{session_id}} and {{path}} as placeholders. Press Enter to execute"
+        ))
         .prompt();
 
     match cmd {
@@ -3177,19 +3262,30 @@ fn open_in_editor(session: &SessionSummary) -> Result<bool> {
                         data.command_template = None;
                         if let Err(e) = save_user_data(&data) {
                             println!(
-                                "{} Failed to clear saved command: {}",
-                                "WARNING:".yellow(),
-                                e
+                                "{}",
+                                tr!(
+                                    "{} 清除已保存的命令失败：{}",
+                                    "{} Failed to clear saved command: {}",
+                                    tr!("警告:", "WARNING:").yellow(),
+                                    e
+                                )
                             );
                         } else {
                             println!(
-                                "{} Saved command cleared, using default next time",
-                                "INFO:".cyan()
+                                "{}",
+                                tr!(
+                                    "{} 已清除保存的命令，下次使用默认命令",
+                                    "{} Saved command cleared, using default next time",
+                                    tr!("提示:", "INFO:").cyan()
+                                )
                             );
                         }
                     }
                 }
-                println!("{}", "Command is empty, cancelled.".yellow());
+                println!(
+                    "{}",
+                    tr!("命令为空，已取消。", "Command is empty, cancelled.").yellow()
+                );
                 return Ok(false);
             }
 
@@ -3212,14 +3308,29 @@ fn open_in_editor(session: &SessionSummary) -> Result<bool> {
                 };
                 data.command_template = Some(template);
                 if let Err(e) = save_user_data(&data) {
-                    println!("{} Failed to save command: {}", "WARNING:".yellow(), e);
+                    println!(
+                        "{}",
+                        tr!(
+                            "{} 保存命令失败：{}",
+                            "{} Failed to save command: {}",
+                            tr!("警告:", "WARNING:").yellow(),
+                            e
+                        )
+                    );
                 } else {
-                    println!("{} Command saved for future use", "INFO:".cyan());
+                    println!(
+                        "{}",
+                        tr!(
+                            "{} 已保存命令，下次继续使用",
+                            "{} Command saved for future use",
+                            tr!("提示:", "INFO:").cyan()
+                        )
+                    );
                 }
             }
 
             println!();
-            println!("{} {}", "Executing:".cyan().bold(), cmd);
+            println!("{} {}", tr!("执行:", "Executing:").cyan().bold(), cmd);
             println!();
 
             // Execute the command using the user's preferred shell in interactive mode
@@ -3248,9 +3359,9 @@ fn open_in_editor(session: &SessionSummary) -> Result<bool> {
                     if let Some(path) = &project_path {
                         command.current_dir(path);
                     }
-                    command
-                        .status()
-                        .with_context(|| format!("Failed to execute command: {}", cmd))?
+                    command.status().with_context(|| {
+                        tr!("执行命令失败：{}", "Failed to execute command: {}", cmd)
+                    })?
                 }
 
                 #[cfg(not(target_os = "windows"))]
@@ -3266,9 +3377,9 @@ fn open_in_editor(session: &SessionSummary) -> Result<bool> {
                     if let Some(path) = &project_path {
                         command.current_dir(path);
                     }
-                    command
-                        .status()
-                        .with_context(|| format!("Failed to execute command: {}", cmd))?
+                    command.status().with_context(|| {
+                        tr!("执行命令失败：{}", "Failed to execute command: {}", cmd)
+                    })?
                 }
             } else {
                 let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string());
@@ -3277,23 +3388,27 @@ fn open_in_editor(session: &SessionSummary) -> Result<bool> {
                 if let Some(ref path) = project_path {
                     command.current_dir(path);
                 }
-                command
-                    .status()
-                    .with_context(|| format!("Failed to execute command: {}", cmd))?
+                command.status().with_context(|| {
+                    tr!("执行命令失败：{}", "Failed to execute command: {}", cmd)
+                })?
             };
 
             if !status.success() {
                 println!(
-                    "{} Command exited with code: {}",
-                    "WARNING:".yellow().bold(),
-                    status.code().unwrap_or(-1)
+                    "{}",
+                    tr!(
+                        "{} 命令退出码：{}",
+                        "{} Command exited with code: {}",
+                        tr!("警告:", "WARNING:").yellow().bold(),
+                        status.code().unwrap_or(-1)
+                    )
                 );
             }
 
             Ok(true)
         }
         Err(_) => {
-            println!("{}", "Cancelled.".yellow());
+            println!("{}", tr!("已取消。", "Cancelled.").yellow());
             Ok(false)
         }
     }
@@ -3304,24 +3419,28 @@ fn rename_session_interactive(session: &mut SessionSummary) -> Result<bool> {
     ensure_can_rename(session)?;
 
     println!();
-    println!("{} {}", "Current title:".dimmed(), session.title);
+    println!(
+        "{} {}",
+        tr!("当前标题:", "Current title:").dimmed(),
+        session.title
+    );
     println!();
 
     // Use first 20 chars of current title as default value
     let default_title: String = session.title.chars().take(20).collect();
-    let new_title = Text::new("Enter new title:")
+    let new_title = Text::new(&tr!("输入新标题:", "Enter new title:"))
         .with_initial_value(&default_title)
         .prompt();
 
     match new_title {
         Ok(title) => {
             if title.trim().is_empty() {
-                println!("{}", "Title cannot be empty.".red());
+                println!("{}", tr!("标题不能为空。", "Title cannot be empty.").red());
                 return Ok(false);
             }
 
             if title == session.title {
-                println!("{}", "Title unchanged.".yellow());
+                println!("{}", tr!("标题没有变化。", "Title unchanged.").yellow());
                 return Ok(false);
             }
 
@@ -3329,12 +3448,19 @@ fn rename_session_interactive(session: &mut SessionSummary) -> Result<bool> {
             session.title = title.clone();
 
             println!();
-            println!("{} Title updated successfully!", "SUCCESS:".green().bold());
+            println!(
+                "{}",
+                tr!(
+                    "{} 标题已修改",
+                    "{} Title updated successfully!",
+                    tr!("成功:", "SUCCESS:").green().bold()
+                )
+            );
             println!();
             Ok(true)
         }
         Err(_) => {
-            println!("{}", "Rename cancelled.".yellow());
+            println!("{}", tr!("已取消修改标题。", "Rename cancelled.").yellow());
             Ok(false)
         }
     }
@@ -3347,38 +3473,59 @@ fn delete_session_interactive(session: &SessionSummary) -> Result<bool> {
     println!();
     println!(
         "{} {}",
-        "WARNING:".red().bold(),
-        "You are about to delete this session:".red()
+        tr!("警告:", "WARNING:").red().bold(),
+        tr!("即将删除这个会话:", "You are about to delete this session:").red()
     );
     println!();
-    println!("  Title: {}", session.display_title(50));
-    println!("  Messages: {}", session.message_count);
-    println!("  File: {}", session.file_path.display());
+    println!(
+        "{}",
+        tr!("  标题: {}", "  Title: {}", session.display_title(50))
+    );
+    println!(
+        "{}",
+        tr!("  消息: {} 条", "  Messages: {}", session.message_count)
+    );
+    println!(
+        "{}",
+        tr!("  文件: {}", "  File: {}", session.file_path.display())
+    );
     println!();
-    println!("{}", "This action cannot be undone!".red().bold());
+    println!(
+        "{}",
+        tr!("删除后无法恢复！", "This action cannot be undone!")
+            .red()
+            .bold()
+    );
     println!();
 
-    let confirm = Confirm::new("Are you sure you want to delete this session?")
-        .with_default(false)
-        .prompt();
+    let confirm = Confirm::new(&tr!(
+        "确定删除这个会话？",
+        "Are you sure you want to delete this session?"
+    ))
+    .with_default(false)
+    .prompt();
 
     match confirm {
         Ok(true) => {
             delete_session_with_commit(session, DeleteReason::Explicit)?;
             println!();
             println!(
-                "{} Session deleted successfully!",
-                "SUCCESS:".green().bold()
+                "{}",
+                tr!(
+                    "{} 会话已删除",
+                    "{} Session deleted successfully!",
+                    tr!("成功:", "SUCCESS:").green().bold()
+                )
             );
             println!();
             Ok(true)
         }
         Ok(false) => {
-            println!("{}", "Delete cancelled.".yellow());
+            println!("{}", tr!("已取消删除。", "Delete cancelled.").yellow());
             Ok(false)
         }
         Err(_) => {
-            println!("{}", "Delete cancelled.".yellow());
+            println!("{}", tr!("已取消删除。", "Delete cancelled.").yellow());
             Ok(false)
         }
     }
@@ -3390,7 +3537,10 @@ fn cleanup_sessions_interactive(project: &ProjectSummary) -> Result<usize> {
 
     if filtered_sessions.is_empty() {
         println!();
-        println!("{}", "No filtered sessions to clean up.".yellow());
+        println!(
+            "{}",
+            tr!("没有可清理的会话。", "No filtered sessions to clean up.").yellow()
+        );
         println!();
         return Ok(0);
     }
@@ -3401,35 +3551,53 @@ fn cleanup_sessions_interactive(project: &ProjectSummary) -> Result<usize> {
 
     println!();
     println!(
-        "{} Found {} filtered sessions (empty or no title):",
-        "Cleanup:".cyan().bold(),
-        filtered_sessions.len()
+        "{}",
+        tr!(
+            "{} 找到 {} 个可清理的会话（空会话或没有标题）:",
+            "{} Found {} filtered sessions (empty or no title):",
+            tr!("清理:", "Cleanup:").cyan().bold(),
+            filtered_sessions.len()
+        )
     );
     println!();
 
     for (i, session) in filtered_sessions.iter().enumerate() {
         let size_kb = session.file_size as f64 / 1024.0;
         println!(
-            "  [{:>2}] {} | {} msgs | {:.1} KB",
-            i + 1,
-            session.display_title(40).dimmed(),
-            session.message_count,
-            size_kb
+            "{}",
+            tr!(
+                "  [{:>2}] {} | {} 条 | {:.1} KB",
+                "  [{:>2}] {} | {} msgs | {:.1} KB",
+                i + 1,
+                session.display_title(40).dimmed(),
+                session.message_count,
+                size_kb
+            )
         );
     }
 
     let total_size: u64 = filtered_sessions.iter().map(|s| s.file_size).sum();
     println!();
     println!(
-        "  Total: {} files, {:.2} KB",
-        filtered_sessions.len(),
-        total_size as f64 / 1024.0
+        "{}",
+        tr!(
+            "  共 {} 个文件，{:.2} KB",
+            "  Total: {} files, {:.2} KB",
+            filtered_sessions.len(),
+            total_size as f64 / 1024.0
+        )
     );
     println!();
-    println!("{}", "This action cannot be undone!".red().bold());
+    println!(
+        "{}",
+        tr!("删除后无法恢复！", "This action cannot be undone!")
+            .red()
+            .bold()
+    );
     println!();
 
-    let confirm = Confirm::new(&format!(
+    let confirm = Confirm::new(&tr!(
+        "删除这 {} 个会话？",
         "Delete all {} filtered sessions?",
         filtered_sessions.len()
     ))
@@ -3451,8 +3619,12 @@ fn cleanup_sessions_interactive(project: &ProjectSummary) -> Result<usize> {
                     crate::sync::repo_lock::RepoLockOutcome::Busy => {
                         println!();
                         println!(
-                            "{} 另一个同步正在进行，已取消本次清理；请稍后重试",
-                            "!".yellow().bold()
+                            "{} {}",
+                            "!".yellow().bold(),
+                            tr!(
+                                "另一个同步正在进行，已取消本次清理；请稍后重试",
+                                "Another sync is running; cleanup was cancelled. Try again later"
+                            )
                         );
                         return Ok(0);
                     }
@@ -3466,7 +3638,8 @@ fn cleanup_sessions_interactive(project: &ProjectSummary) -> Result<usize> {
                 let files = filtered_sessions
                     .iter()
                     .filter_map(|session| repo_relative_path(session, &filter).ok().flatten());
-                crate::sync::scope::ensure_files(st, &filter, files).context("已取消本次清理")?;
+                crate::sync::scope::ensure_files(st, &filter, files)
+                    .with_context(|| tr!("已取消本次清理", "Cleanup was cancelled"))?;
             }
 
             let mut deleted_count = 0;
@@ -3488,10 +3661,14 @@ fn cleanup_sessions_interactive(project: &ProjectSummary) -> Result<usize> {
                             }
                             Err(e) => {
                                 println!(
-                                    "{} Failed to delete {}: {}",
-                                    "ERROR:".red().bold(),
-                                    session.file_path.display(),
-                                    e
+                                    "{}",
+                                    tr!(
+                                        "{} 删除失败 {}：{}",
+                                        "{} Failed to delete {}: {}",
+                                        tr!("错误:", "ERROR:").red().bold(),
+                                        session.file_path.display(),
+                                        e
+                                    )
                                 );
                             }
                         }
@@ -3500,10 +3677,14 @@ fn cleanup_sessions_interactive(project: &ProjectSummary) -> Result<usize> {
                         // No sync repo configured: fall back to guarded local-only delete.
                         if let Err(e) = delete_local_session(session) {
                             println!(
-                                "{} Failed to delete {}: {}",
-                                "ERROR:".red().bold(),
-                                session.file_path.display(),
-                                e
+                                "{}",
+                                tr!(
+                                    "{} 删除失败 {}：{}",
+                                    "{} Failed to delete {}: {}",
+                                    tr!("错误:", "ERROR:").red().bold(),
+                                    session.file_path.display(),
+                                    e
+                                )
                             );
                         } else {
                             deleted_count += 1;
@@ -3517,26 +3698,38 @@ fn cleanup_sessions_interactive(project: &ProjectSummary) -> Result<usize> {
                 if !records.is_empty() {
                     let message = format!("cleanup(session): {} garbage sessions", records.len());
                     if let Err(e) = commit_batch_deletion(st, records, &message) {
-                        println!("{} Failed to commit cleanup: {}", "ERROR:".red().bold(), e);
+                        println!(
+                            "{}",
+                            tr!(
+                                "{} 提交清理结果失败：{}",
+                                "{} Failed to commit cleanup: {}",
+                                tr!("错误:", "ERROR:").red().bold(),
+                                e
+                            )
+                        );
                     }
                 }
             }
 
             println!();
             println!(
-                "{} Deleted {} sessions!",
-                "SUCCESS:".green().bold(),
-                deleted_count
+                "{}",
+                tr!(
+                    "{} 已删除 {} 个会话",
+                    "{} Deleted {} sessions!",
+                    tr!("成功:", "SUCCESS:").green().bold(),
+                    deleted_count
+                )
             );
             println!();
             Ok(deleted_count)
         }
         Ok(false) => {
-            println!("{}", "Cleanup cancelled.".yellow());
+            println!("{}", tr!("已取消清理。", "Cleanup cancelled.").yellow());
             Ok(0)
         }
         Err(_) => {
-            println!("{}", "Cleanup cancelled.".yellow());
+            println!("{}", tr!("已取消清理。", "Cleanup cancelled.").yellow());
             Ok(0)
         }
     }
@@ -3589,13 +3782,14 @@ pub fn handle_session_interactive(
 ) -> Result<()> {
     // Check if running in interactive terminal
     if !atty::is(atty::Stream::Stdout) {
-        anyhow::bail!(
+        anyhow::bail!(tr!(
+            "交互菜单需要在终端中运行；非交互环境请用子命令。",
             "Interactive mode requires a terminal. Use subcommands for non-interactive use."
-        );
+        ));
     }
 
     println!();
-    println!("{}", "Session Manager".cyan().bold());
+    println!("{}", tr!("会话管理", "Session Manager").cyan().bold());
     println!("{}", "=".repeat(40).cyan());
 
     // Load all sessions (Claude + Codex) and group into projects
@@ -3613,10 +3807,14 @@ pub fn handle_session_interactive(
     let mut projects = build_projects_from_sessions(&all_sessions);
 
     if projects.is_empty() {
-        println!("{}", "No sessions found.".yellow());
+        println!("{}", tr!("没有找到会话。", "No sessions found.").yellow());
         println!(
             "{}",
-            "Run Claude Code or Codex in a project directory first.".dimmed()
+            tr!(
+                "请先在项目目录里运行 Claude Code 或 Codex。",
+                "Run Claude Code or Codex in a project directory first."
+            )
+            .dimmed()
         );
         return Ok(());
     }
@@ -3637,9 +3835,13 @@ pub fn handle_session_interactive(
     if let Some(ref proj) = current_project {
         println!();
         println!(
-            "{} Detected current project: {}",
-            "INFO:".cyan(),
-            proj.name.bold()
+            "{}",
+            tr!(
+                "{} 当前项目: {}",
+                "{} Detected current project: {}",
+                tr!("提示:", "INFO:").cyan(),
+                proj.name.bold()
+            )
         );
     }
 
@@ -3691,8 +3893,11 @@ pub fn handle_session_interactive(
                     }
                 }
                 SessionMenuChoice::Search => {
-                    let keyword = Text::new("Search keyword:")
-                        .with_help_message("Search in user messages across all sessions")
+                    let keyword = Text::new(&tr!("搜索关键词:", "Search keyword:"))
+                        .with_help_message(&tr!(
+                            "在这个项目的用户消息中搜索",
+                            "Search in user messages across all sessions"
+                        ))
                         .prompt();
 
                     if let Ok(keyword) = keyword {
@@ -3736,7 +3941,10 @@ pub fn handle_session_interactive(
                 }
                 SessionMenuChoice::Cleanup => {
                     if !cleanup_available(source) {
-                        anyhow::bail!("Cleanup is only available for Claude sessions.");
+                        anyhow::bail!(tr!(
+                            "只能清理 Claude 会话。",
+                            "Cleanup is only available for Claude sessions."
+                        ));
                     }
                     if let Some(claude_project) =
                         scan_all_projects()?.iter().find(|p| p.name == project.name)
@@ -3745,7 +3953,11 @@ pub fn handle_session_interactive(
                     } else {
                         println!(
                             "{}",
-                            "Cleanup is only available for Claude sessions.".yellow()
+                            tr!(
+                                "只能清理 Claude 会话。",
+                                "Cleanup is only available for Claude sessions."
+                            )
+                            .yellow()
                         );
                     }
                     all_sessions = scan_summaries_for_interactive(
@@ -3783,7 +3995,7 @@ pub fn handle_session_interactive(
     }
 
     println!();
-    println!("{}", "Goodbye!".dimmed());
+    println!("{}", tr!("再见！", "Goodbye!").dimmed());
     Ok(())
 }
 
@@ -3817,9 +4029,12 @@ pub fn handle_session_list(
 
     if sessions.is_empty() {
         if project_filter.is_some() {
-            println!("{}", "No matching project found.".yellow());
+            println!(
+                "{}",
+                tr!("没有匹配的项目。", "No matching project found.").yellow()
+            );
         } else {
-            println!("{}", "No sessions found.".yellow());
+            println!("{}", tr!("没有找到会话。", "No sessions found.").yellow());
         }
         return Ok(());
     }
@@ -3839,10 +4054,14 @@ pub fn handle_session_list(
     for (project_name, sessions) in &groups {
         println!();
         println!(
-            "{} {} ({} sessions)",
-            "Project:".cyan().bold(),
-            project_name.bold(),
-            sessions.len()
+            "{}",
+            tr!(
+                "{} {}（{} 个会话）",
+                "{} {} ({} sessions)",
+                tr!("项目:", "Project:").cyan().bold(),
+                project_name.bold(),
+                sessions.len()
+            )
         );
         println!("{}", "-".repeat(60));
 
@@ -3850,24 +4069,32 @@ pub fn handle_session_list(
             let marker = visibility_prefix(session, &visibility);
             if show_ids {
                 println!(
-                    "{} [{:>2}] [{}] {} | {} | {} msgs | {}",
-                    marker,
-                    i + 1,
-                    source_label(&session.source),
-                    session.session_id.dimmed(),
-                    session.display_title(40),
-                    session.message_count,
-                    session.relative_time()
+                    "{}",
+                    tr!(
+                        "{} [{:>2}] [{}] {} | {} | {} 条 | {}",
+                        "{} [{:>2}] [{}] {} | {} | {} msgs | {}",
+                        marker,
+                        i + 1,
+                        source_label(&session.source),
+                        session.session_id.dimmed(),
+                        session.display_title(40),
+                        session.message_count,
+                        session.relative_time()
+                    )
                 );
             } else {
                 println!(
-                    "{} [{:>2}] [{}] {} | {} msgs | {}",
-                    marker,
-                    i + 1,
-                    source_label(&session.source),
-                    session.display_title(50),
-                    session.message_count,
-                    session.relative_time()
+                    "{}",
+                    tr!(
+                        "{} [{:>2}] [{}] {} | {} 条 | {}",
+                        "{} [{:>2}] [{}] {} | {} msgs | {}",
+                        marker,
+                        i + 1,
+                        source_label(&session.source),
+                        session.display_title(50),
+                        session.message_count,
+                        session.relative_time()
+                    )
                 );
             }
         }
@@ -3896,7 +4123,7 @@ pub fn handle_session_projects(source: SessionSourceFilter, include_hidden: bool
     )?;
 
     if sessions.is_empty() {
-        println!("{}", "No projects found.".yellow());
+        println!("{}", tr!("没有找到项目。", "No projects found.").yellow());
         return Ok(());
     }
 
@@ -3921,7 +4148,15 @@ pub fn handle_session_projects(source: SessionSourceFilter, include_hidden: bool
         (&b.last_activity, &a.name).cmp(&(&a.last_activity, &b.name))
     });
 
-    println!("{} ({} projects)", "Projects".cyan().bold(), projects.len());
+    println!(
+        "{}",
+        tr!(
+            "{}（{} 个）",
+            "{} ({} projects)",
+            tr!("项目", "Projects").cyan().bold(),
+            projects.len()
+        )
+    );
     println!("{}", "-".repeat(60));
 
     for (i, project) in projects.iter().enumerate() {
@@ -3929,14 +4164,18 @@ pub fn handle_session_projects(source: SessionSourceFilter, include_hidden: bool
             .last_activity
             .as_ref()
             .map(|t| format_relative_time(t))
-            .unwrap_or_else(|| "Unknown".to_string());
+            .unwrap_or_else(|| tr!("未知", "Unknown"));
 
         println!(
-            "[{:>2}] {} | {} sessions | {}",
-            i + 1,
-            project.name.bold(),
-            project.session_count,
-            time_str.dimmed()
+            "{}",
+            tr!(
+                "[{:>2}] {} | {} 个会话 | {}",
+                "[{:>2}] {} | {} sessions | {}",
+                i + 1,
+                project.name.bold(),
+                project.session_count,
+                time_str.dimmed()
+            )
         );
     }
 
@@ -4167,7 +4406,7 @@ pub fn handle_session_overview(
             println!("{}", serde_json::to_string_pretty(&payload)?);
         } else {
             emit_scan_warning(&diagnostics);
-            println!("{}", "No projects found.".yellow());
+            println!("{}", tr!("没有找到项目。", "No projects found.").yellow());
         }
         return Ok(());
     }
@@ -4280,9 +4519,13 @@ pub fn handle_session_overview(
     } else {
         emit_scan_warning(&diagnostics);
         println!(
-            "{} projects, {} sessions\n",
-            overviews.len().to_string().cyan().bold(),
-            total_sessions.to_string().cyan(),
+            "{}",
+            tr!(
+                "{} 个项目，{} 个会话\n",
+                "{} projects, {} sessions\n",
+                overviews.len().to_string().cyan().bold(),
+                total_sessions.to_string().cyan()
+            )
         );
 
         for (pi, proj) in overviews.iter().enumerate() {
@@ -4290,7 +4533,7 @@ pub fn handle_session_overview(
                 .last_activity
                 .as_ref()
                 .map(|t| format_relative_time(t))
-                .unwrap_or_else(|| "Unknown".to_string());
+                .unwrap_or_else(|| tr!("未知", "Unknown"));
 
             if let Some(desc) = &proj.description {
                 let brief: &str = desc.lines().next().unwrap_or(desc);
@@ -4304,9 +4547,13 @@ pub fn handle_session_overview(
                 println!("{}", proj.name.bold());
             }
             println!(
-                "  {} sessions, last: {}",
-                proj.session_count,
-                time_str.dimmed(),
+                "{}",
+                tr!(
+                    "  {} 个会话，最近活动: {}",
+                    "  {} sessions, last: {}",
+                    proj.session_count,
+                    time_str.dimmed()
+                )
             );
 
             let session_count = proj.recent_sessions.len();
@@ -4320,18 +4567,22 @@ pub fn handle_session_overview(
                     .unwrap_or_else(|| "?".to_string());
 
                 let marker = match sess.visibility.as_str() {
-                    "hidden" => "[hidden] ",
-                    "recycled" => "[recycled] ",
-                    _ => "",
+                    "hidden" => tr!("[已隐藏] ", "[hidden] "),
+                    "recycled" => tr!("[回收区] ", "[recycled] "),
+                    _ => String::new(),
                 };
                 println!(
-                    "  {} {}[{}] {} ({} msgs, {})",
-                    branch,
-                    marker,
-                    source_label(&sess.source),
-                    sess.title,
-                    sess.message_count,
-                    sess_time.dimmed(),
+                    "{}",
+                    tr!(
+                        "  {} {}[{}] {}（{} 条，{}）",
+                        "  {} {}[{}] {} ({} msgs, {})",
+                        branch,
+                        marker,
+                        source_label(&sess.source),
+                        sess.title,
+                        sess.message_count,
+                        sess_time.dimmed()
+                    )
                 );
 
                 let prefix = if is_last { "  " } else { "│ " };
@@ -4341,7 +4592,7 @@ pub fn handle_session_overview(
             }
 
             if !proj.memory.is_empty() {
-                println!("  {} {}", "📝".dimmed(), "Memory:".dimmed());
+                println!("  {} {}", "📝".dimmed(), tr!("记忆:", "Memory:").dimmed());
                 for entry in &proj.memory {
                     println!("     • {}", truncate_chars(entry, 70).dimmed());
                 }
@@ -4382,11 +4633,15 @@ fn session_id_match_kind(candidate_id: &str, query: &str) -> IdMatchKind {
 /// Not-found error, with a nudge when the query was too short to prefix-match.
 fn session_id_not_found(session_id: &str) -> anyhow::Error {
     if session_id.chars().count() < MIN_SESSION_ID_PREFIX {
-        anyhow::anyhow!(
+        anyhow::anyhow!(tr!(
+            "找不到会话：{session_id}（ID 前缀至少要 {MIN_SESSION_ID_PREFIX} 个字符）",
             "Session not found: {session_id} (an ID prefix needs at least {MIN_SESSION_ID_PREFIX} characters)"
-        )
+        ))
     } else {
-        anyhow::anyhow!("Session not found: {session_id}")
+        anyhow::anyhow!(tr!(
+            "找不到会话：{session_id}",
+            "Session not found: {session_id}"
+        ))
     }
 }
 
@@ -4421,14 +4676,20 @@ fn resolve_session_by_id<'a>(
             let details = candidates
                 .iter()
                 .map(|session| {
-                    format!(
+                    tr!(
+                        "  {}  项目={}  id={}",
                         "  {}  project={}  id={}",
-                        session.source, session.project_name, session.session_id
+                        session.source,
+                        session.project_name,
+                        session.session_id
                     )
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            anyhow::bail!("Ambiguous session ID '{session_id}'. Specify --source:\n{details}")
+            anyhow::bail!(tr!(
+                "会话 ID '{session_id}' 对应多个会话，请用 --source 指定来源：\n{details}",
+                "Ambiguous session ID '{session_id}'. Specify --source:\n{details}"
+            ))
         }
     }
 }
@@ -4501,7 +4762,7 @@ pub fn handle_session_show(
             );
             println!("{}", serde_json::to_string(&payload)?);
         } else {
-            println!("(No messages found)");
+            println!("{}", tr!("（没有消息）", "(No messages found)"));
         }
         return Ok(());
     }
@@ -4531,7 +4792,14 @@ pub fn handle_session_show(
                     );
                     println!("{}", serde_json::to_string(&payload)?);
                 } else {
-                    println!("未在会话中找到关键词: {}", keyword);
+                    println!(
+                        "{}",
+                        tr!(
+                            "未在会话中找到关键词: {}",
+                            "Keyword not found in this session: {}",
+                            keyword
+                        )
+                    );
                 }
                 return Ok(());
             }
@@ -4594,15 +4862,24 @@ pub fn handle_session_show(
         } else {
             format!("{} ", marker)
         };
+        let range = if slice.len() == total {
+            tr!("显示全部", "showing {showing}")
+        } else {
+            tr!("显示 {showing}", "showing {showing}")
+        };
         println!(
-            "--- {}[{}] {} | {} | {} | {} msgs | showing {} ---",
-            marker_prefix,
-            source_label(&session.source),
-            session.session_id,
-            session.project_name,
-            session.display_title(40),
-            session.message_count,
-            showing,
+            "{}",
+            tr!(
+                "--- {}[{}] {} | {} | {} | {} 条 | {} ---",
+                "--- {}[{}] {} | {} | {} | {} msgs | {} ---",
+                marker_prefix,
+                source_label(&session.source),
+                session.session_id,
+                session.project_name,
+                session.display_title(40),
+                session.message_count,
+                range
+            )
         );
         println!();
         for m in slice {
@@ -5096,25 +5373,31 @@ fn parse_duration_filter(since: &str) -> Result<chrono::DateTime<chrono::Utc>> {
 
     let since = since.trim().to_lowercase();
     if since.len() < 2 {
-        anyhow::bail!(
+        anyhow::bail!(tr!(
+            "无效的时长：'{}'。写法如 '1d'、'3h'、'1w'",
             "Invalid duration: '{}'. Use format like '1d', '3h', '1w'",
             since
-        );
+        ));
     }
     let (num_str, unit) = since.split_at(since.len() - 1);
-    let num: i64 = num_str
-        .parse()
-        .with_context(|| format!("Invalid duration number: '{}'", num_str))?;
+    let num: i64 = num_str.parse().with_context(|| {
+        tr!(
+            "无效的时长数字：'{}'",
+            "Invalid duration number: '{}'",
+            num_str
+        )
+    })?;
 
     let duration = match unit {
         "m" => chrono::Duration::minutes(num),
         "h" => chrono::Duration::hours(num),
         "d" => chrono::Duration::days(num),
         "w" => chrono::Duration::weeks(num),
-        _ => anyhow::bail!(
+        _ => anyhow::bail!(tr!(
+            "不支持的时长单位 '{}'。可用 m/h/d/w（如 '1d'、'3h'、'1w'）",
             "Unknown duration unit '{}'. Use m/h/d/w (e.g., '1d', '3h', '1w')",
             unit
-        ),
+        )),
     };
 
     Ok(Utc::now() - duration)
@@ -5150,17 +5433,17 @@ fn format_compact_relative_time(timestamp: &str) -> String {
         let days = duration.num_days();
 
         if minutes < 1 {
-            "now".to_string()
+            tr!("刚刚", "now")
         } else if minutes < 60 {
-            format!("{}m ago", minutes)
+            tr!("{} 分钟前", "{}m ago", minutes)
         } else if hours < 24 {
-            format!("{}h ago", hours)
+            tr!("{} 小时前", "{}h ago", hours)
         } else if days < 7 {
-            format!("{}d ago", days)
+            tr!("{} 天前", "{}d ago", days)
         } else if days < 30 {
-            format!("{}w ago", days / 7)
+            tr!("{} 周前", "{}w ago", days / 7)
         } else {
-            format!("{}mo ago", days / 30)
+            tr!("{} 个月前", "{}mo ago", days / 30)
         }
     } else {
         "?".to_string()
@@ -5246,7 +5529,10 @@ fn resolve_maintenance_session(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            anyhow::bail!("Ambiguous session ID '{session_id}'. Specify --source:\n{details}")
+            anyhow::bail!(tr!(
+                "会话 ID '{session_id}' 对应多个会话，请用 --source 指定来源：\n{details}",
+                "Ambiguous session ID '{session_id}'. Specify --source:\n{details}"
+            ))
         }
     }
 }
@@ -5313,11 +5599,12 @@ fn update_keep_marker(session_id: &str, keep: bool, source: SessionSourceFilter)
             .as_ref()
             .is_some_and(|entry| entry.lifecycle == LifecycleState::PurgedLocal)
     {
-        anyhow::bail!(
+        anyhow::bail!(tr!(
+            "{} 会话 {} 的本机副本已清除，不能保留；暂不支持从远端恢复",
             "cannot keep {} session {}: local copy was purged; remote restore is not available yet",
             resolved.identity.source.as_str(),
             session_id
-        );
+        ));
     }
     if keep
         && resolved.summary.is_none()
@@ -5326,11 +5613,12 @@ fn update_keep_marker(session_id: &str, keep: bool, source: SessionSourceFilter)
             .as_ref()
             .is_some_and(|entry| entry.lifecycle == LifecycleState::Hidden)
     {
-        anyhow::bail!(
+        anyhow::bail!(tr!(
+            "{} 会话 {} 的本机副本已不存在，不能保留",
             "cannot keep {} session {}: hidden local copy is unavailable",
             resolved.identity.source.as_str(),
             session_id
-        );
+        ));
     }
 
     let maintenance_roots = maintenance_roots_for_handler(&config_dir, &roots);
@@ -5344,16 +5632,23 @@ fn update_keep_marker(session_id: &str, keep: bool, source: SessionSourceFilter)
         store.reject_mapped_mutation(entry.identity.source, &entry.original_relative_path)?;
         clean::clear_tombstone(&entry.identity.session_id)?;
         restore_session(&store, &maintenance_roots, entry, MutationAccess::Automatic)
-            .context("restore recycled session before keeping it")?;
+            .with_context(|| {
+                tr!(
+                    "未能从回收区恢复会话，未标记保留",
+                    "restore recycled session before keeping it"
+                )
+            })?;
     }
 
     store.update(|saved| {
         let key = identity_key(&resolved.identity);
         if !saved.entries.contains_key(&key) {
-            let summary = resolved
-                .summary
-                .as_ref()
-                .context("session has no local copy to create maintenance marker")?;
+            let summary = resolved.summary.as_ref().with_context(|| {
+                tr!(
+                    "本机没有这个会话的文件，不能标记",
+                    "session has no local copy to create maintenance marker"
+                )
+            })?;
             let entry = entry_from_summary(summary, &maintenance_roots, keep, false)?;
             saved.entries.insert(key.clone(), entry);
         }
@@ -5381,9 +5676,10 @@ fn render_maintenance_report(
     run: bool,
     report: &crate::session_maintenance::MaintenanceReport,
 ) -> String {
-    format!(
+    tr!(
+        "维护{}：候选 {}，隐藏 {}，回收 {}，清除 {}，恢复显示 {}，文件操作 {}，待处理 {}，警告 {}",
         "Maintenance {}: candidates={}, hidden={}, recycled={}, purged={}, restored_visible={}, file_actions={}, remaining_actions={}, warnings={}",
-        if run { "applied" } else { "dry-run" },
+        if run { tr!("已执行", "applied") } else { tr!("预览", "dry-run") },
         report.candidates,
         report.hidden,
         report.recycled,
@@ -5391,7 +5687,7 @@ fn render_maintenance_report(
         report.restored_visible,
         report.file_actions,
         report.remaining_actions,
-        report.warnings,
+        report.warnings
     )
 }
 
@@ -5399,10 +5695,11 @@ fn ensure_maintenance_report_is_safe(
     report: &crate::session_maintenance::MaintenanceReport,
 ) -> Result<()> {
     if report.warnings > 0 {
-        anyhow::bail!(
+        anyhow::bail!(tr!(
+            "维护过程中有 {} 条警告，已进入保护模式；详情见 ccs 日志",
             "maintenance completed with {} warnings; fail-safe is active; check ccs log for details",
             report.warnings
-        );
+        ));
     }
     Ok(())
 }
@@ -5422,8 +5719,16 @@ pub fn handle_session_maintain(
             Ok(())
         })?;
         println!(
-            "Session maintenance {}.",
-            if enable { "enabled" } else { "disabled" }
+            "{}",
+            tr!(
+                "会话自动维护{}。",
+                "Session maintenance {}.",
+                if enable {
+                    tr!("已启用", "enabled")
+                } else {
+                    tr!("已停用", "disabled")
+                }
+            )
         );
         return Ok(());
     }
@@ -5439,22 +5744,30 @@ pub fn handle_session_maintain(
             },
         );
         println!(
-            "Session maintenance: {}",
-            if config.session_maintenance.enabled {
-                "enabled"
-            } else {
-                "disabled"
-            }
+            "{}",
+            tr!(
+                "会话自动维护: {}",
+                "Session maintenance: {}",
+                if config.session_maintenance.enabled {
+                    tr!("已启用", "enabled")
+                } else {
+                    tr!("已停用", "disabled")
+                }
+            )
         );
         println!(
-            "Entries: visible={}, hidden={}, recycled={}, purged_local={}",
-            counts.get(&LifecycleState::Visible).copied().unwrap_or(0),
-            counts.get(&LifecycleState::Hidden).copied().unwrap_or(0),
-            counts.get(&LifecycleState::Recycled).copied().unwrap_or(0),
-            counts
-                .get(&LifecycleState::PurgedLocal)
-                .copied()
-                .unwrap_or(0),
+            "{}",
+            tr!(
+                "会话: 可见 {}，隐藏 {}，回收区 {}，本机已清除 {}",
+                "Entries: visible={}, hidden={}, recycled={}, purged_local={}",
+                counts.get(&LifecycleState::Visible).copied().unwrap_or(0),
+                counts.get(&LifecycleState::Hidden).copied().unwrap_or(0),
+                counts.get(&LifecycleState::Recycled).copied().unwrap_or(0),
+                counts
+                    .get(&LifecycleState::PurgedLocal)
+                    .copied()
+                    .unwrap_or(0)
+            )
         );
         return Ok(());
     }
@@ -5540,21 +5853,54 @@ pub fn handle_session_explain(
             serde_json::to_string_pretty(&attach_scan_diagnostics(payload, &diagnostics))?
         );
     } else {
+        let (state, next) = match lifecycle {
+            LifecycleState::Visible => (
+                tr!("可见", "visible"),
+                tr!("识别为测试会话后隐藏", "{next_transition}"),
+            ),
+            LifecycleState::Hidden => (
+                tr!("已隐藏", "hidden"),
+                tr!("到期后移入回收区", "{next_transition}"),
+            ),
+            LifecycleState::Recycled => (
+                tr!("在回收区", "recycled"),
+                tr!("到期后从本机清除", "{next_transition}"),
+            ),
+            LifecycleState::PurgedLocal => (
+                tr!("本机已清除", "purged_local"),
+                tr!("无", "{next_transition}"),
+            ),
+        };
+        let flag = |set: bool| {
+            if set {
+                tr!("是", "true")
+            } else {
+                tr!("否", "false")
+            }
+        };
         println!(
-            "{}:{} lifecycle={} score={} keep={} explicit_test={} next={}",
-            resolved.identity.source.as_str(),
-            resolved.identity.session_id,
-            maintenance_lifecycle_label(lifecycle),
-            entry.as_ref().map(|entry| entry.score).unwrap_or(0),
-            entry.as_ref().map(|entry| entry.keep).unwrap_or(false),
-            entry
-                .as_ref()
-                .map(|entry| entry.explicit_test)
-                .unwrap_or(false),
-            next_transition,
+            "{}",
+            tr!(
+                "{}:{} 状态={} 得分={} 保留={} 测试标记={} 下一步={}",
+                "{}:{} lifecycle={} score={} keep={} explicit_test={} next={}",
+                resolved.identity.source.as_str(),
+                resolved.identity.session_id,
+                state,
+                entry.as_ref().map(|entry| entry.score).unwrap_or(0),
+                flag(entry.as_ref().is_some_and(|entry| entry.keep)),
+                flag(entry.as_ref().is_some_and(|entry| entry.explicit_test)),
+                next
+            )
         );
         if let Some(entry) = entry {
-            println!("Reasons: {}", serde_json::to_string(&entry.reason_codes)?);
+            println!(
+                "{}",
+                tr!(
+                    "原因: {}",
+                    "Reasons: {}",
+                    serde_json::to_string(&entry.reason_codes)?
+                )
+            );
         }
     }
     Ok(())
@@ -5568,9 +5914,17 @@ pub fn handle_session_keep(
 ) -> Result<()> {
     update_keep_marker(session_id, keep, source)?;
     println!(
-        "Session {} {}.",
-        session_id,
-        if keep { "kept" } else { "unkept" }
+        "{}",
+        tr!(
+            "会话 {} {}。",
+            "Session {} {}.",
+            session_id,
+            if keep {
+                tr!("已标记保留", "kept")
+            } else {
+                tr!("已取消保留", "unkept")
+            }
+        )
     );
     Ok(())
 }
@@ -5599,10 +5953,12 @@ pub fn handle_session_mark_test(
             if !marked {
                 return Ok(());
             }
-            let summary = resolved
-                .summary
-                .as_ref()
-                .context("session has no local copy to create maintenance marker")?;
+            let summary = resolved.summary.as_ref().with_context(|| {
+                tr!(
+                    "本机没有这个会话的文件，不能标记",
+                    "session has no local copy to create maintenance marker"
+                )
+            })?;
             saved.entries.insert(
                 key.clone(),
                 entry_from_summary(summary, &maintenance_roots, false, marked)?,
@@ -5613,13 +5969,17 @@ pub fn handle_session_mark_test(
         Ok(())
     })?;
     println!(
-        "Session {} {}.",
-        session_id,
-        if marked {
-            "marked as test"
-        } else {
-            "unmarked as test"
-        }
+        "{}",
+        tr!(
+            "会话 {} {}。",
+            "Session {} {}.",
+            session_id,
+            if marked {
+                tr!("已标记为测试", "marked as test")
+            } else {
+                tr!("已取消测试标记", "unmarked as test")
+            }
+        )
     );
     Ok(())
 }
@@ -5636,8 +5996,12 @@ pub fn handle_session_rename_with_source(
     ensure_can_rename(session)?;
     rename_session_with_guard(session, new_title)?;
     println!(
-        "{} Session renamed successfully!",
-        "SUCCESS:".green().bold()
+        "{}",
+        tr!(
+            "{} 标题已修改",
+            "{} Session renamed successfully!",
+            tr!("成功:", "SUCCESS:").green().bold()
+        )
     );
     Ok(())
 }
@@ -5663,27 +6027,37 @@ pub fn handle_session_delete_with_source(
     if !force {
         println!(
             "{} {}",
-            "WARNING:".red().bold(),
-            "About to delete session:".red()
+            tr!("警告:", "WARNING:").red().bold(),
+            tr!("即将删除会话:", "About to delete session:").red()
         );
-        println!("  Title: {}", session.display_title(50));
-        println!("  File: {}", session.file_path.display());
+        println!(
+            "{}",
+            tr!("  标题: {}", "  Title: {}", session.display_title(50))
+        );
+        println!(
+            "{}",
+            tr!("  文件: {}", "  File: {}", session.file_path.display())
+        );
         println!();
 
-        let confirm = Confirm::new("Proceed with deletion?")
+        let confirm = Confirm::new(&tr!("确定删除？", "Proceed with deletion?"))
             .with_default(false)
             .prompt();
 
         if !matches!(confirm, Ok(true)) {
-            println!("{}", "Delete cancelled.".yellow());
+            println!("{}", tr!("已取消删除。", "Delete cancelled.").yellow());
             return Ok(());
         }
     }
 
     delete_session_with_commit(session, DeleteReason::Explicit)?;
     println!(
-        "{} Session deleted successfully!",
-        "SUCCESS:".green().bold()
+        "{}",
+        tr!(
+            "{} 会话已删除",
+            "{} Session deleted successfully!",
+            tr!("成功:", "SUCCESS:").green().bold()
+        )
     );
     Ok(())
 }
@@ -5700,18 +6074,33 @@ fn validate_hidden_restore_candidate(
     summary: Option<&SessionSummary>,
     roots: &MaintenanceRoots,
 ) -> Result<()> {
-    let summary = summary.context("cannot restore hidden session: no scanned local summary")?;
+    let summary = summary.with_context(|| {
+        tr!(
+            "无法恢复隐藏的会话：本机没有扫描到它",
+            "cannot restore hidden session: no scanned local summary"
+        )
+    })?;
     if !summary.is_valid() {
-        anyhow::bail!("cannot restore hidden session: local summary is not valid")
+        anyhow::bail!(tr!(
+            "无法恢复隐藏的会话：本机文件内容无效",
+            "cannot restore hidden session: local summary is not valid"
+        ))
     }
     let source_root = roots.source_root(entry.identity.source);
     validate_directory_root(source_root)?;
     let expected_path = safe_join_within_root(source_root, &entry.original_relative_path)?;
     if summary.file_path != expected_path {
-        anyhow::bail!("cannot restore hidden session: scanned local path does not match state")
+        anyhow::bail!(tr!(
+            "无法恢复隐藏的会话：本机文件的位置与记录不一致",
+            "cannot restore hidden session: scanned local path does not match state"
+        ))
     }
-    validate_regular_candidate(source_root, &summary.file_path)
-        .context("cannot restore hidden session: local copy is unavailable")
+    validate_regular_candidate(source_root, &summary.file_path).with_context(|| {
+        tr!(
+            "无法恢复隐藏的会话：本机文件不可用",
+            "cannot restore hidden session: local copy is unavailable"
+        )
+    })
 }
 
 /// Check Claude's deterministic recycled copy before allowing sync-repository fallback.
@@ -5873,7 +6262,12 @@ pub fn handle_session_restore_with_source(
                 chrono::Utc::now(),
                 MutationAccess::UserRequested,
             )
-            .context("上次中断的回收操作未能完成")?;
+            .with_context(|| {
+                tr!(
+                    "上次中断的回收操作未能完成",
+                    "An interrupted recycle operation could not be finished"
+                )
+            })?;
             maintenance_state = store.load().context("load session maintenance state")?;
         }
         let scan = scan_all_session_summaries_with_report_mode(
@@ -5888,10 +6282,11 @@ pub fn handle_session_restore_with_source(
         match resolved {
             Ok(Some(resolved)) => {
                 if scan.diagnostics.degraded() {
-                    anyhow::bail!(
+                    anyhow::bail!(tr!(
+                        "会话没有扫描完整，未做任何改动：{}",
                         "session mutation aborted because the source scan was incomplete: {}",
                         scan.diagnostics.summary_line()
-                    );
+                    ));
                 }
                 let identity = resolved.identity.clone();
                 if let Some(entry) = resolved.entry {
@@ -5904,9 +6299,10 @@ pub fn handle_session_restore_with_source(
                             )?;
                             store.update(|state| {
                                 if state.pending.is_some() {
-                                    anyhow::bail!(
+                                    anyhow::bail!(tr!(
+                                        "有维护操作尚未完成，暂时不能恢复隐藏的会话",
                                         "cannot restore hidden session while a maintenance operation is pending"
-                                    )
+                                    ))
                                 }
                                 let key = identity_key(&entry.identity);
                                 let current = state
@@ -5933,9 +6329,13 @@ pub fn handle_session_restore_with_source(
                                 Ok(())
                             })?;
                             println!(
-                                "{} Restored session visibility: {}",
-                                "SUCCESS:".green().bold(),
-                                target_id
+                                "{}",
+                                tr!(
+                                    "{} 会话已恢复显示：{}",
+                                    "{} Restored session visibility: {}",
+                                    tr!("成功:", "SUCCESS:").green().bold(),
+                                    target_id
+                                )
                             );
                             return Ok(());
                         }
@@ -5963,11 +6363,12 @@ pub fn handle_session_restore_with_source(
                                         && summary.session_id == identity.session_id
                                 });
                                 if !available {
-                                    anyhow::bail!(
+                                    anyhow::bail!(tr!(
+                                        "本机没有 {} 会话 {} 的回收副本",
                                         "No local recycled copy is available for {} session {}",
                                         identity.source.label(),
                                         target_id
-                                    );
+                                    ));
                                 }
                                 true
                             };
@@ -5987,9 +6388,13 @@ pub fn handle_session_restore_with_source(
                                     Ok(())
                                 })?;
                                 println!(
-                                    "{} Restored session: {}",
-                                    "SUCCESS:".green().bold(),
-                                    target_id
+                                    "{}",
+                                    tr!(
+                                        "{} 会话已恢复：{}",
+                                        "{} Restored session: {}",
+                                        tr!("成功:", "SUCCESS:").green().bold(),
+                                        target_id
+                                    )
                                 );
                                 return Ok(());
                             }
@@ -6000,7 +6405,10 @@ pub fn handle_session_restore_with_source(
                         LifecycleState::Visible => {
                             if let Some(summary) = resolved.summary.as_ref() {
                                 if !summary.is_valid() {
-                                    anyhow::bail!("local session summary is not valid")
+                                    anyhow::bail!(tr!(
+                                        "本机的会话文件内容无效",
+                                        "local session summary is not valid"
+                                    ))
                                 }
                                 store.update(|state| {
                                     let key = identity_key(&entry.identity);
@@ -6010,9 +6418,13 @@ pub fn handle_session_restore_with_source(
                                     Ok(())
                                 })?;
                                 println!(
-                                    "{} Session already local: {}",
-                                    "SUCCESS:".green().bold(),
-                                    target_id
+                                    "{}",
+                                    tr!(
+                                        "{} 会话就在本机：{}",
+                                        "{} Session already local: {}",
+                                        tr!("成功:", "SUCCESS:").green().bold(),
+                                        target_id
+                                    )
                                 );
                                 return Ok(());
                             }
@@ -6025,15 +6437,17 @@ pub fn handle_session_restore_with_source(
                     }
                 }
                 if identity.source != SessionSource::Claude {
-                    anyhow::bail!(
+                    anyhow::bail!(tr!(
+                        "本机没有 {} 会话 {} 的回收副本",
                         "No local recycled copy is available for {} session {}",
                         identity.source.label(),
                         target_id
-                    );
+                    ));
                 }
             }
             Ok(None) if !source.includes_claude() => {
-                anyhow::bail!(
+                anyhow::bail!(tr!(
+                    "本机没有 {} 会话 {} 的回收副本",
                     "No local recycled copy is available for {} session {}",
                     match source {
                         SessionSourceFilter::Codex => "CX",
@@ -6041,7 +6455,7 @@ pub fn handle_session_restore_with_source(
                         _ => "CC",
                     },
                     target_id
-                );
+                ));
             }
             Ok(None) => {}
             Err(error) => return Err(error),
@@ -6050,16 +6464,21 @@ pub fn handle_session_restore_with_source(
         if let Some(entry) = stale_claude_entry.as_ref() {
             if finalize_claude_local_recovery(&store, &maintenance_roots, entry)? {
                 println!(
-                    "{} Restored session: {}",
-                    "SUCCESS:".green().bold(),
-                    target_id
+                    "{}",
+                    tr!(
+                        "{} 会话已恢复：{}",
+                        "{} Restored session: {}",
+                        tr!("成功:", "SUCCESS:").green().bold(),
+                        target_id
+                    )
                 );
                 return Ok(());
             }
         }
 
         if !source.includes_claude() {
-            anyhow::bail!(
+            anyhow::bail!(tr!(
+                "本机没有 {} 会话 {} 的回收副本",
                 "No local recycled copy is available for {} session {}",
                 match source {
                     SessionSourceFilter::Codex => "CX",
@@ -6067,32 +6486,50 @@ pub fn handle_session_restore_with_source(
                     _ => "CC",
                 },
                 target_id
-            );
+            ));
         }
     }
 
     ensure_restore_source_supported(source)?;
-    let state = SyncState::load().context("Failed to load sync state (is sync configured?)")?;
+    let state = SyncState::load().with_context(|| {
+        tr!(
+            "读取同步状态失败（是否已设置同步？）",
+            "Failed to load sync state (is sync configured?)"
+        )
+    })?;
     let filter = FilterConfig::load()?;
     let claude_dir = claude_projects_dir()?;
     let mappings = filter.root_mappings()?;
     let local_roots = crate::project_roots::enumerate(&claude_dir, &mappings)?;
     let partial_checkout = crate::sync::scope::prepare_restore(&state, &filter, session_id)?;
-    let scope_hint =
-        "只查找了同步范围内的项目；其他项目用 `ccs session restore <会话ID>` 恢复，或用 `ccs scope` 加入范围";
+    let scope_hint = tr!(
+        "只查找了同步范围内的项目；其他项目用 `ccs session restore <会话ID>` 恢复，或用 `ccs scope` 加入范围",
+        "Only projects in the sync scope were searched; restore others with `ccs session restore <session ID>`, or add them with `ccs scope`"
+    );
     let remote_projects_path = state.sync_repo_path.join(&filter.sync_subdirectory);
 
     if !remote_projects_path.exists() {
         println!(
             "{}",
-            "Sync repository is empty or not initialized.".yellow()
+            tr!(
+                "同步仓库是空的，或尚未初始化。",
+                "Sync repository is empty or not initialized."
+            )
+            .yellow()
         );
         return Ok(());
     }
     let remote_projects_dir =
         validate_sync_projects_root(&state.sync_repo_path, &remote_projects_path)?;
 
-    println!("{} missing sessions from sync repo...", "Scanning".cyan());
+    println!(
+        "{}",
+        tr!(
+            "{}同步仓库中本机缺失的会话...",
+            "{} missing sessions from sync repo...",
+            tr!("正在查找", "Scanning").cyan()
+        )
+    );
 
     // Judged by the files on disk, not by the sync filters: a session that is only
     // excluded from syncing is not missing.
@@ -6109,15 +6546,30 @@ pub fn handle_session_restore_with_source(
 
     if missing.is_empty() {
         if stale_claude_entry.is_some() {
-            anyhow::bail!(
+            anyhow::bail!(tr!(
+                "回收区和同步仓库里都没有可用的副本，无法恢复这个会话",
                 "Claude maintenance entry has no valid local recovery copy and no sync-repo copy"
-            );
+            ));
         }
         println!();
-        println!("{}", "No missing sessions found in sync repo.".green());
-        println!("{}", "Your local directory is fully up to date.".dimmed());
+        println!(
+            "{}",
+            tr!(
+                "同步仓库中没有本机缺失的会话。",
+                "No missing sessions found in sync repo."
+            )
+            .green()
+        );
+        println!(
+            "{}",
+            tr!(
+                "本机会话是完整的。",
+                "Your local directory is fully up to date."
+            )
+            .dimmed()
+        );
         if partial_checkout {
-            println!("{}", scope_hint.dimmed());
+            println!("{}", scope_hint.as_str().dimmed());
         }
         return Ok(());
     }
@@ -6141,7 +6593,11 @@ pub fn handle_session_restore_with_source(
             .iter_mut()
             .find(|session| session.summary.session_id == target_id)
         else {
-            anyhow::bail!("Session ID {} not found among missing sessions", target_id);
+            anyhow::bail!(tr!(
+                "本机缺失的会话中没有这个 ID：{}",
+                "Session ID {} not found among missing sessions",
+                target_id
+            ));
         };
 
         if let Some(entry) = stale_claude_entry.as_ref() {
@@ -6169,9 +6625,13 @@ pub fn handle_session_restore_with_source(
             }
         }
         println!(
-            "{} Restored session: {}",
-            "SUCCESS:".green().bold(),
-            target.summary.display_title(50)
+            "{}",
+            tr!(
+                "{} 会话已恢复：{}",
+                "{} Restored session: {}",
+                tr!("成功:", "SUCCESS:").green().bold(),
+                target.summary.display_title(50)
+            )
         );
         return Ok(());
     }
@@ -6179,12 +6639,16 @@ pub fn handle_session_restore_with_source(
     // 6. Otherwise, interactive selection
     println!();
     println!(
-        "{} Found {} session(s) in sync repo that are missing locally:",
-        "Restore:".cyan().bold(),
-        missing.len()
+        "{}",
+        tr!(
+            "{} 同步仓库中有 {} 个会话本机没有:",
+            "{} Found {} session(s) in sync repo that are missing locally:",
+            tr!("恢复:", "Restore:").cyan().bold(),
+            missing.len()
+        )
     );
     if partial_checkout {
-        println!("{}", scope_hint.dimmed());
+        println!("{}", scope_hint.as_str().dimmed());
     }
     println!();
 
@@ -6194,43 +6658,54 @@ pub fn handle_session_restore_with_source(
             .last_activity
             .as_ref()
             .map(|t| format_relative_time(t))
-            .unwrap_or_else(|| "unknown".to_string());
+            .unwrap_or_else(|| tr!("未知", "unknown"));
 
-        options.push(format!(
-            "{:<40} [{}] {} msgs  {}",
-            summary.display_title(40).dimmed(),
+        options.push(tr!(
+            "{} [{}] {} 条  {}",
+            "{} [{}] {} msgs  {}",
+            pad_to_width(&summary.display_title(40), 40).dimmed(),
             summary.project_name.cyan(),
             summary.message_count,
             time
         ));
     }
-    options.push("Cancel".to_string());
+    options.push(tr!("取消", "Cancel"));
 
-    let selection = inquire::Select::new("Select a session to restore:", options.clone())
-        .with_page_size(15)
-        .prompt();
+    let selection = inquire::Select::new(
+        &tr!("选择要恢复的会话:", "Select a session to restore:"),
+        options,
+    )
+    .with_page_size(15)
+    .with_help_message(&tr!(
+        "↑↓ 移动，回车选择，输入文字筛选",
+        "↑↓ to move, enter to select, type to filter"
+    ))
+    .raw_prompt();
 
     match selection {
-        Ok(selected) if selected != "Cancel" => {
-            if let Some(idx) = options.iter().position(|x| x == &selected) {
-                let target = &missing[idx];
-                do_restore(
-                    target,
-                    &remote_projects_dir,
-                    &claude_dir,
-                    &mappings,
-                    &state.sync_repo_path,
-                )?;
-                println!();
-                println!(
+        // The row after the sessions is "Cancel".
+        Ok(selected) if selected.index < missing.len() => {
+            let target = &missing[selected.index];
+            do_restore(
+                target,
+                &remote_projects_dir,
+                &claude_dir,
+                &mappings,
+                &state.sync_repo_path,
+            )?;
+            println!();
+            println!(
+                "{}",
+                tr!(
+                    "{} 会话已恢复：{}",
                     "{} Restored session: {}",
-                    "SUCCESS:".green().bold(),
+                    tr!("成功:", "SUCCESS:").green().bold(),
                     target.summary.display_title(50)
-                );
-            }
+                )
+            );
         }
         _ => {
-            println!("{}", "Restore cancelled.".yellow());
+            println!("{}", tr!("已取消恢复。", "Restore cancelled.").yellow());
         }
     }
 
@@ -6337,14 +6812,20 @@ fn do_restore(
         .write(true)
         .create_new(true)
         .open(&destination)
-        .with_context(|| format!("本机已有这个文件，未覆盖：{}", destination.display()))?;
+        .with_context(|| {
+            tr!(
+                "本机已有这个文件，未覆盖：{}",
+                "This file already exists locally and was not overwritten: {}",
+                destination.display()
+            )
+        })?;
     // Otherwise the next pull would apply the old deletion to the restored session.
     let restored = clean::clear_tombstone(&target.summary.session_id)
         .and_then(|()| Ok(std::io::copy(&mut fs::File::open(&source)?, &mut file)?))
         .and_then(|_| Ok(file.sync_all()?));
     if let Err(error) = restored {
         let _ = fs::remove_file(&destination);
-        return Err(error.context(format!("恢复失败：{}", source.display())));
+        return Err(error.context(tr!("恢复失败：{}", "Restore failed: {}", source.display())));
     }
     Ok(())
 }
@@ -6876,7 +7357,7 @@ mod tests {
         let error = resolve_session_by_id(&sessions, "id", SessionSourceFilter::All)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("Ambiguous session ID"));
+        assert!(error.contains("对应多个会话"));
         assert!(error.contains("claude"));
         assert!(error.contains("codex"));
         assert!(error.contains("--source"));
@@ -6888,7 +7369,7 @@ mod tests {
         let error = resolve_session_by_id(&sessions, "missing", SessionSourceFilter::All)
             .unwrap_err()
             .to_string();
-        assert_eq!(error, "Session not found: missing");
+        assert_eq!(error, "找不到会话：missing");
     }
 
     #[test]
@@ -6922,7 +7403,7 @@ mod tests {
         let error = resolve_session_by_id(&sessions, "abcd", SessionSourceFilter::All)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("Ambiguous session ID"), "got: {error}");
+        assert!(error.contains("对应多个会话"), "got: {error}");
     }
 
     #[test]
@@ -6935,7 +7416,7 @@ mod tests {
         let error = resolve_session_by_id(&sessions, "abc", SessionSourceFilter::All)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("at least 4 characters"), "got: {error}");
+        assert!(error.contains("至少要 4 个字符"), "got: {error}");
     }
 
     #[test]
@@ -7243,11 +7724,11 @@ mod tests {
 
     #[test]
     fn search_zero_hint_suggests_splitting_long_chinese_terms() {
-        assert!(search_zero_hint(&["检索准确率"], false)
+        assert!(search_zero_hint(&["检索准确率"], false, false)
             .unwrap()
             .contains("拆成"));
-        assert!(search_zero_hint(&["foo", "bar"], false).is_some());
-        assert!(search_zero_hint(&["foo"], false).is_none());
+        assert!(search_zero_hint(&["foo", "bar"], false, false).is_some());
+        assert!(search_zero_hint(&["foo"], false, false).is_none());
     }
 
     #[test]
@@ -7345,7 +7826,7 @@ mod tests {
         let error = resolve_maintenance_session(&[], &state, "same-id", SessionSourceFilter::All)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("Specify --source"));
+        assert!(error.contains("请用 --source 指定来源"));
     }
 
     #[test]
@@ -7379,17 +7860,15 @@ mod tests {
         };
 
         let output = render_maintenance_report(true, &report);
-        assert!(output.contains("candidates=3"));
-        assert!(output.contains("file_actions=2"));
-        assert!(output.contains("remaining_actions=1"));
-        assert!(output.contains("warnings=2"));
+        assert!(output.contains("候选 3"));
+        assert!(output.contains("文件操作 2"));
+        assert!(output.contains("待处理 1"));
+        assert!(output.contains("警告 2"));
         let error = ensure_maintenance_report_is_safe(&report)
             .expect_err("warnings must make an explicit run fail");
-        assert!(error
-            .to_string()
-            .contains("maintenance completed with 2 warnings"));
-        assert!(error.to_string().contains("fail-safe"));
-        assert!(error.to_string().contains("ccs log"));
+        assert!(error.to_string().contains("维护过程中有 2 条警告"));
+        assert!(error.to_string().contains("保护模式"));
+        assert!(error.to_string().contains("ccs 日志"));
     }
 
     #[test]
@@ -7402,15 +7881,13 @@ mod tests {
         };
 
         let output = render_maintenance_report(false, &report);
-        assert!(output.contains("Maintenance dry-run"));
-        assert!(output.contains("candidates=4"));
-        assert!(output.contains("remaining_actions=2"));
-        assert!(output.contains("warnings=1"));
+        assert!(output.contains("维护预览"));
+        assert!(output.contains("候选 4"));
+        assert!(output.contains("待处理 2"));
+        assert!(output.contains("警告 1"));
         let error = ensure_maintenance_report_is_safe(&report)
             .expect_err("warnings must make an explicit dry-run fail");
-        assert!(error
-            .to_string()
-            .contains("maintenance completed with 1 warnings"));
+        assert!(error.to_string().contains("维护过程中有 1 条警告"));
     }
 
     #[test]
@@ -7421,7 +7898,7 @@ mod tests {
         };
 
         let output = render_maintenance_report(true, &report);
-        assert!(output.contains("remaining_actions=5"));
+        assert!(output.contains("待处理 5"));
         ensure_maintenance_report_is_safe(&report).expect("clean report should be successful");
     }
 
@@ -7493,19 +7970,19 @@ mod tests {
         assert!(ensure_can_rename(&codex)
             .unwrap_err()
             .to_string()
-            .contains("read-only"));
+            .contains("只读"));
         assert!(ensure_can_delete(&codex)
             .unwrap_err()
             .to_string()
-            .contains("read-only"));
+            .contains("只读"));
         assert!(ensure_can_rename(&omp)
             .unwrap_err()
             .to_string()
-            .contains("read-only"));
+            .contains("只读"));
         assert!(ensure_can_delete(&omp)
             .unwrap_err()
             .to_string()
-            .contains("read-only"));
+            .contains("只读"));
     }
 
     #[test]
@@ -7519,7 +7996,7 @@ mod tests {
             session.file_path = file_path.clone();
 
             let error = rename_session_with_guard(&session, "new title").unwrap_err();
-            assert!(error.to_string().contains("read-only"));
+            assert!(error.to_string().contains("只读"));
             assert_eq!(fs::read_to_string(&file_path).unwrap(), "original\n");
         }
     }
@@ -7535,7 +8012,7 @@ mod tests {
             session.file_path = file_path.clone();
 
             let error = delete_local_session(&session).unwrap_err();
-            assert!(error.to_string().contains("read-only"));
+            assert!(error.to_string().contains("只读"));
             assert!(file_path.exists());
         }
     }
@@ -7658,7 +8135,7 @@ mod tests {
         let now = chrono::Utc::now();
         let timestamp = now.to_rfc3339();
         let result = format_relative_time(&timestamp);
-        assert!(result.contains("ago") || result == "Just now");
+        assert!(result.contains("前") || result == "刚刚");
     }
 
     #[test]
@@ -7787,19 +8264,19 @@ mod tests {
     #[test]
     fn test_format_compact_relative_time_now() {
         let now = chrono::Utc::now().to_rfc3339();
-        assert_eq!(format_compact_relative_time(&now), "now");
+        assert_eq!(format_compact_relative_time(&now), "刚刚");
     }
 
     #[test]
     fn test_format_compact_relative_time_hours() {
         let ts = (chrono::Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
-        assert_eq!(format_compact_relative_time(&ts), "3h ago");
+        assert_eq!(format_compact_relative_time(&ts), "3 小时前");
     }
 
     #[test]
     fn test_format_compact_relative_time_days() {
         let ts = (chrono::Utc::now() - chrono::Duration::days(5)).to_rfc3339();
-        assert_eq!(format_compact_relative_time(&ts), "5d ago");
+        assert_eq!(format_compact_relative_time(&ts), "5 天前");
     }
 
     #[test]
@@ -7811,10 +8288,10 @@ mod tests {
 
         let sessions = vec![make_test_summary("id", "project", SessionSource::Codex)];
         let options = build_session_menu_options(&sessions, 2, false);
-        assert!(!options.iter().any(|option| option.starts_with("Cleanup")));
+        assert!(!options.iter().any(|option| option.starts_with("清理")));
 
         let options = build_session_menu_options(&sessions, 2, true);
-        assert!(options.iter().any(|option| option.starts_with("Cleanup")));
+        assert!(options.iter().any(|option| option.starts_with("清理")));
     }
 
     #[test]
@@ -7896,7 +8373,7 @@ mod tests {
         let error = validate_hidden_restore_candidate(&entry, None, &roots)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("local summary") || error.contains("local copy"));
+        assert!(error.contains("无法恢复隐藏的会话"));
         assert!(!roots.claude.join("project/hidden-id.jsonl").exists());
     }
 
@@ -8001,9 +8478,7 @@ mod tests {
             let error = handle_session_restore_with_source(Some("does-not-matter"), source)
                 .unwrap_err()
                 .to_string();
-            assert!(error.contains(&format!(
-                "No local recycled copy is available for {label} session does-not-matter"
-            )));
+            assert!(error.contains(&format!("本机没有 {label} 会话 does-not-matter 的回收副本")));
         }
 
         assert!(ensure_restore_source_supported(SessionSourceFilter::All).is_ok());
@@ -8504,7 +8979,7 @@ mod tests {
         };
         let error = scan_summaries_for_mutation(degraded).unwrap_err();
         let message = error.to_string();
-        assert!(message.contains("mutation aborted"));
+        assert!(message.contains("未做任何改动"));
         assert!(message.contains("I-MUTATE01"));
     }
 
@@ -8605,7 +9080,7 @@ mod tests {
         let message = scan_warning_message(&diagnostics).expect("degraded scan should warn");
         assert_eq!(
             message,
-            "Session scan incomplete: 1 malformed, 0 I/O, 0 cache error. Diagnostic ID: I-DEGRADED1"
+            "会话扫描不完整：1 个文件损坏，0 处读写错误，0 处缓存错误。诊断 ID：I-DEGRADED1"
         );
         assert!(!message.contains("/private/fixture"));
     }

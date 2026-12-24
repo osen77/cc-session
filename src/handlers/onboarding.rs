@@ -14,6 +14,7 @@ use crate::filter;
 use crate::onboarding::InitConfig;
 use crate::scm;
 use crate::sync;
+use crate::tr;
 
 /// Check if ccs has been initialized
 pub fn is_initialized() -> Result<bool> {
@@ -33,10 +34,20 @@ pub fn run_init_from_config<P: AsRef<Path>>(config_path: Option<P>) -> Result<()
         log::info!("Loading init config from: {}", path.as_ref().display());
         InitConfig::load(path.as_ref())?
     } else {
-        InitConfig::load_default()?.ok_or_else(|| anyhow::anyhow!("No init config file found"))?
+        InitConfig::load_default()?.ok_or_else(|| {
+            anyhow::anyhow!(tr!("没有找到初始化配置文件", "No init config file found"))
+        })?
     };
 
-    println!("{}", "📄 Initializing from config file...".cyan().bold());
+    println!(
+        "{}",
+        tr!(
+            "📄 正在按配置文件初始化...",
+            "📄 Initializing from config file..."
+        )
+        .cyan()
+        .bold()
+    );
 
     // Convert to onboarding config
     let onboarding_config = init_config.to_onboarding_config()?;
@@ -44,12 +55,16 @@ pub fn run_init_from_config<P: AsRef<Path>>(config_path: Option<P>) -> Result<()
     // Handle cloning if needed
     if onboarding_config.is_cloned {
         if let Some(ref remote_url) = onboarding_config.remote_url {
-            println!("  {} {}", "Cloning from:".cyan(), remote_url);
+            println!(
+                "  {} {}",
+                tr!("克隆来源:", "Cloning from:").cyan(),
+                remote_url
+            );
 
             scm::clone(remote_url, &onboarding_config.repo_path)
-                .context("Failed to clone repository")?;
+                .with_context(|| tr!("克隆仓库失败", "Failed to clone repository"))?;
 
-            println!("{}", "  ✓ Repository cloned".green());
+            println!("{}", tr!("  ✓ 仓库已克隆", "  ✓ Repository cloned").green());
         }
     }
 
@@ -59,7 +74,7 @@ pub fn run_init_from_config<P: AsRef<Path>>(config_path: Option<P>) -> Result<()
         onboarding_config.remote_url.as_deref(),
         onboarding_config.is_cloned,
     )
-    .context("Failed to initialize sync state")?;
+    .with_context(|| tr!("初始化同步状态失败", "Failed to initialize sync state"))?;
 
     // Save filter configuration with all settings from init config
     let filter_config = filter::FilterConfig {
@@ -72,20 +87,29 @@ pub fn run_init_from_config<P: AsRef<Path>>(config_path: Option<P>) -> Result<()
     };
     filter_config
         .save()
-        .context("Failed to save filter configuration")?;
+        .with_context(|| tr!("保存同步规则失败", "Failed to save filter configuration"))?;
 
-    println!("{}", "✓ Initialization complete!".green().bold());
+    println!(
+        "{}",
+        tr!("✓ 初始化完成", "✓ Initialization complete!")
+            .green()
+            .bold()
+    );
     println!(
         "  {} {}",
-        "Repo:".cyan(),
+        tr!("仓库:", "Repo:").cyan(),
         onboarding_config.repo_path.display()
     );
     if let Some(ref url) = onboarding_config.remote_url {
-        println!("  {} {}", "Remote:".cyan(), url);
+        println!("  {} {}", tr!("远端:", "Remote:").cyan(), url);
     }
-    println!("  {} {}", "Backend:".cyan(), init_config.scm_backend);
+    println!(
+        "  {} {}",
+        tr!("后端:", "Backend:").cyan(),
+        init_config.scm_backend
+    );
     if init_config.enable_lfs {
-        println!("  {} enabled", "LFS:".cyan());
+        println!("{}", tr!("  {} 已启用", "  {} enabled", "LFS:".cyan()));
     }
     println!();
 
@@ -187,14 +211,21 @@ pub fn try_recover_existing_repo() -> Result<bool> {
         };
 
         println!(
-            "{} Found existing sync repository at: {}",
-            "!".yellow(),
-            repo_path.display()
+            "{}",
+            tr!(
+                "{} 发现已有的同步仓库: {}",
+                "{} Found existing sync repository at: {}",
+                "!".yellow(),
+                repo_path.display()
+            )
         );
         if let Some(ref url) = remote_url {
-            println!("  Remote: {}", url.cyan());
+            println!("{}", tr!("  远端: {}", "  Remote: {}", url.cyan()));
         }
-        println!("  Recovering configuration...");
+        println!(
+            "{}",
+            tr!("  正在恢复设置...", "  Recovering configuration...")
+        );
 
         // Create and save the recovered state
         let repo_config = RepoConfig {
@@ -215,9 +246,14 @@ pub fn try_recover_existing_repo() -> Result<bool> {
             repos,
         };
 
-        state.save().context("Failed to save recovered state")?;
+        state
+            .save()
+            .with_context(|| tr!("保存恢复的状态失败", "Failed to save recovered state"))?;
 
-        println!("{}", "✓ Configuration recovered successfully!".green());
+        println!(
+            "{}",
+            tr!("✓ 设置已恢复", "✓ Configuration recovered successfully!").green()
+        );
         println!();
 
         return Ok(true);

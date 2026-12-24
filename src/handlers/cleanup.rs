@@ -9,6 +9,7 @@ use std::fs;
 
 use crate::history::OperationType;
 use crate::interactive_conflict;
+use crate::tr;
 use crate::undo;
 
 /// Handle cleanup snapshots command
@@ -21,13 +22,28 @@ pub fn handle_cleanup_snapshots(
 ) -> Result<()> {
     if verbosity != crate::VerbosityLevel::Quiet {
         if dry_run {
-            println!("{}", "Snapshot cleanup (dry run)".cyan().bold());
+            println!(
+                "{}",
+                tr!("清理快照（仅预览）", "Snapshot cleanup (dry run)")
+                    .cyan()
+                    .bold()
+            );
         } else {
-            println!("{}", "Cleaning up old snapshots...".cyan().bold());
+            println!(
+                "{}",
+                tr!("正在清理旧快照...", "Cleaning up old snapshots...")
+                    .cyan()
+                    .bold()
+            );
         }
         println!(
-            "  Keeping: last {} snapshots per type OR last {} days",
-            max_count, max_age_days
+            "{}",
+            tr!(
+                "  保留: 每类最近 {} 个，以及 {} 天内的全部快照",
+                "  Keeping: last {} snapshots per type OR last {} days",
+                max_count,
+                max_age_days
+            )
         );
         println!();
     }
@@ -39,14 +55,17 @@ pub fn handle_cleanup_snapshots(
 
     // If interactive mode and not dry run, ask for confirmation
     if interactive && !dry_run && interactive_conflict::is_interactive() {
-        let confirm = Confirm::new("Do you want to proceed with deleting these snapshots?")
-            .with_default(false)
-            .with_help_message("This cannot be undone")
-            .prompt()
-            .context("Failed to get confirmation")?;
+        let confirm = Confirm::new(&tr!(
+            "确认删除这些快照？",
+            "Do you want to proceed with deleting these snapshots?"
+        ))
+        .with_default(false)
+        .with_help_message(&tr!("删除后无法恢复", "This cannot be undone"))
+        .prompt()
+        .with_context(|| tr!("未能读取确认结果", "Failed to get confirmation"))?;
 
         if !confirm {
-            println!("\n{}", "Cleanup cancelled.".yellow());
+            println!("\n{}", tr!("已取消清理。", "Cleanup cancelled.").yellow());
             return Ok(());
         }
         println!();
@@ -58,26 +77,47 @@ pub fn handle_cleanup_snapshots(
     };
 
     let deleted_count = undo::cleanup_old_snapshots(Some(config), dry_run)
-        .context("Failed to cleanup snapshots")?;
+        .with_context(|| tr!("清理快照失败", "Failed to cleanup snapshots"))?;
 
     if verbosity == crate::VerbosityLevel::Quiet {
         if !dry_run && deleted_count > 0 {
-            println!("Deleted {} snapshots", deleted_count);
+            println!(
+                "{}",
+                tr!("已删除 {} 个快照", "Deleted {} snapshots", deleted_count)
+            );
         }
     } else if dry_run {
         if deleted_count > 0 {
             println!(
-                "{} {} snapshots would be deleted",
-                "✓".green(),
-                deleted_count
+                "{}",
+                tr!(
+                    "{} 将删除 {} 个快照",
+                    "{} {} snapshots would be deleted",
+                    "✓".green(),
+                    deleted_count
+                )
             );
         } else {
-            println!("{}", "No snapshots to delete".dimmed());
+            println!(
+                "{}",
+                tr!("没有要删除的快照", "No snapshots to delete").dimmed()
+            );
         }
     } else if deleted_count > 0 {
-        println!("{} Deleted {} old snapshots", "✓".green(), deleted_count);
+        println!(
+            "{}",
+            tr!(
+                "{} 已删除 {} 个旧快照",
+                "{} Deleted {} old snapshots",
+                "✓".green(),
+                deleted_count
+            )
+        );
     } else {
-        println!("{}", "No old snapshots to delete".dimmed());
+        println!(
+            "{}",
+            tr!("没有要删除的旧快照", "No old snapshots to delete").dimmed()
+        );
     }
 
     Ok(())
@@ -92,7 +132,10 @@ fn show_snapshot_details(
     let snapshots_dir = undo::Snapshot::snapshots_dir()?;
 
     if !snapshots_dir.exists() {
-        println!("{}", "No snapshots directory found.".yellow());
+        println!(
+            "{}",
+            tr!("还没有快照目录。", "No snapshots directory found.").yellow()
+        );
         return Ok(());
     }
 
@@ -136,14 +179,23 @@ fn show_snapshot_details(
     let now = chrono::Utc::now();
     let age_threshold = now - chrono::Duration::days(max_age_days);
 
-    println!("{}", "Current Snapshot Inventory:".bold().cyan());
+    println!(
+        "{}",
+        tr!("现有快照:", "Current Snapshot Inventory:")
+            .bold()
+            .cyan()
+    );
     println!("{}", "=".repeat(80).cyan());
 
     // Show pull snapshots
     println!(
-        "\n{} ({} total)",
-        "Pull Snapshots:".bold().green(),
-        pull_snapshots.len()
+        "{}",
+        tr!(
+            "\n{} 共 {} 个",
+            "\n{} ({} total)",
+            tr!("拉取快照:", "Pull Snapshots:").bold().green(),
+            pull_snapshots.len()
+        )
     );
     let mut pull_keep_count = 0;
     let mut pull_delete_count = 0;
@@ -163,38 +215,50 @@ fn show_snapshot_details(
 
         if verbosity == crate::VerbosityLevel::Verbose {
             let status = if will_keep {
-                "KEEP".green()
+                tr!("保留", "KEEP").green()
             } else {
-                "DELETE".red()
+                tr!("删除", "DELETE").red()
             };
 
             let age = now.signed_duration_since(*timestamp);
             let days = age.num_days();
 
             println!(
-                "  [{}] {} - {} days old - {:.1} KB",
-                status,
-                path.file_name().unwrap().to_string_lossy().dimmed(),
-                days,
-                *size as f64 / 1024.0
+                "{}",
+                tr!(
+                    "  [{}] {} - {} 天前 - {:.1} KB",
+                    "  [{}] {} - {} days old - {:.1} KB",
+                    status,
+                    path.file_name().unwrap().to_string_lossy().dimmed(),
+                    days,
+                    *size as f64 / 1024.0
+                )
             );
         }
     }
 
     if verbosity != crate::VerbosityLevel::Verbose {
         println!(
-            "  {} to keep, {} to delete ({:.1} KB total)",
-            pull_keep_count.to_string().green(),
-            pull_delete_count.to_string().red(),
-            pull_total_size as f64 / 1024.0
+            "{}",
+            tr!(
+                "  保留 {} 个，删除 {} 个（共 {:.1} KB）",
+                "  {} to keep, {} to delete ({:.1} KB total)",
+                pull_keep_count.to_string().green(),
+                pull_delete_count.to_string().red(),
+                pull_total_size as f64 / 1024.0
+            )
         );
     }
 
     // Show push snapshots
     println!(
-        "\n{} ({} total)",
-        "Push Snapshots:".bold().blue(),
-        push_snapshots.len()
+        "{}",
+        tr!(
+            "\n{} 共 {} 个",
+            "\n{} ({} total)",
+            tr!("推送快照:", "Push Snapshots:").bold().blue(),
+            push_snapshots.len()
+        )
     );
     let mut push_keep_count = 0;
     let mut push_delete_count = 0;
@@ -214,47 +278,83 @@ fn show_snapshot_details(
 
         if verbosity == crate::VerbosityLevel::Verbose {
             let status = if will_keep {
-                "KEEP".green()
+                tr!("保留", "KEEP").green()
             } else {
-                "DELETE".red()
+                tr!("删除", "DELETE").red()
             };
 
             let age = now.signed_duration_since(*timestamp);
             let days = age.num_days();
 
             println!(
-                "  [{}] {} - {} days old - {:.1} KB",
-                status,
-                path.file_name().unwrap().to_string_lossy().dimmed(),
-                days,
-                *size as f64 / 1024.0
+                "{}",
+                tr!(
+                    "  [{}] {} - {} 天前 - {:.1} KB",
+                    "  [{}] {} - {} days old - {:.1} KB",
+                    status,
+                    path.file_name().unwrap().to_string_lossy().dimmed(),
+                    days,
+                    *size as f64 / 1024.0
+                )
             );
         }
     }
 
     if verbosity != crate::VerbosityLevel::Verbose {
         println!(
-            "  {} to keep, {} to delete ({:.1} KB total)",
-            push_keep_count.to_string().green(),
-            push_delete_count.to_string().red(),
-            push_total_size as f64 / 1024.0
+            "{}",
+            tr!(
+                "  保留 {} 个，删除 {} 个（共 {:.1} KB）",
+                "  {} to keep, {} to delete ({:.1} KB total)",
+                push_keep_count.to_string().green(),
+                push_delete_count.to_string().red(),
+                push_total_size as f64 / 1024.0
+            )
         );
     }
 
     // Summary
-    println!("\n{}", "Summary:".bold());
+    println!("\n{}", tr!("汇总:", "Summary:").bold());
     let total_keep = pull_keep_count + push_keep_count;
     let total_delete = pull_delete_count + push_delete_count;
     let total_size = (pull_total_size + push_total_size) as f64 / (1024.0 * 1024.0);
 
     println!(
-        "  {} Total snapshots: {}",
-        "•".cyan(),
-        (pull_snapshots.len() + push_snapshots.len())
+        "{}",
+        tr!(
+            "  {} 快照总数: {}",
+            "  {} Total snapshots: {}",
+            "•".cyan(),
+            (pull_snapshots.len() + push_snapshots.len())
+        )
     );
-    println!("  {} Will keep: {}", "•".green(), total_keep);
-    println!("  {} Will delete: {}", "•".red(), total_delete);
-    println!("  {} Total disk space: {:.2} MB", "•".cyan(), total_size);
+    println!(
+        "{}",
+        tr!(
+            "  {} 将保留: {}",
+            "  {} Will keep: {}",
+            "•".green(),
+            total_keep
+        )
+    );
+    println!(
+        "{}",
+        tr!(
+            "  {} 将删除: {}",
+            "  {} Will delete: {}",
+            "•".red(),
+            total_delete
+        )
+    );
+    println!(
+        "{}",
+        tr!(
+            "  {} 占用空间: {:.2} MB",
+            "  {} Total disk space: {:.2} MB",
+            "•".cyan(),
+            total_size
+        )
+    );
 
     if total_delete > 0 {
         let freed_space = ((pull_delete_count as u64
@@ -263,9 +363,13 @@ fn show_snapshot_details(
             as f64
             / (1024.0 * 1024.0);
         println!(
-            "  {} Space to be freed: ~{:.2} MB",
-            "•".yellow(),
-            freed_space
+            "{}",
+            tr!(
+                "  {} 可释放: 约 {:.2} MB",
+                "  {} Space to be freed: ~{:.2} MB",
+                "•".yellow(),
+                freed_space
+            )
         );
     }
 
