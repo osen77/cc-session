@@ -766,6 +766,7 @@ pub fn handle_session_search(
     phrase: bool,
     deep: bool,
     include_ignored: bool,
+    include_recycled: bool,
 ) -> Result<()> {
     // Split on whitespace so a quoted "A B" behaves like two AND-matched keywords.
     let normalized = normalize_keywords(keywords, phrase);
@@ -934,6 +935,20 @@ pub fn handle_session_search(
         }
     }
 
+    // Cleaned sessions stay findable without crowding the list: folded into a count.
+    let is_recycled =
+        |r: &SessionSearchResult| visibility_label(&r.summary, &visibility) == "recycled";
+    let mut folded_recycled = 0;
+    if !include_recycled {
+        session_results.retain(|result| {
+            let folded = is_recycled(result);
+            folded_recycled += usize::from(folded && result.match_mode == MatchMode::And);
+            !folded
+        });
+    }
+    let recycled_note = (folded_recycled > 0)
+        .then(|| format!("回收区另有 {folded_recycled} 个会话命中；加 --include-hidden 展开"));
+
     // 6. Count totals
     let memory_match_count: usize = memory_results.iter().map(|r| r.matches.len()).sum();
     let session_match_count: usize = session_results.iter().map(|r| r.matches.len()).sum();
@@ -1012,6 +1027,7 @@ pub fn handle_session_search(
             "total_matches": total_matches,
             "total_sessions": total_sessions,
             "ignored_sessions": ignored_sessions.len(),
+            "recycled_sessions": folded_recycled,
             "current_project": current_project,
             "tool_output_searched": match tool_output_scope {
                 ToolOutputScope::None => "none",
@@ -1030,6 +1046,9 @@ pub fn handle_session_search(
         }
         if let Some(ref hint) = hint {
             payload["hint"] = serde_json::json!(hint);
+        }
+        if let Some(ref note) = recycled_note {
+            payload["recycled_hint"] = serde_json::json!(note);
         }
         let payload = attach_scan_diagnostics(payload, &diagnostics);
         println!("{}", serde_json::to_string(&payload)?);
@@ -1050,6 +1069,9 @@ pub fn handle_session_search(
         println!("[0 results | query: \"{}\"]", query_display);
         if let Some(hint) = hint {
             println!("{}", paint(format!("hint: {}", hint), |t| t.yellow()));
+        }
+        if let Some(note) = recycled_note {
+            println!("[{note}]");
         }
         print_search_fallback(&fallback, current_project.as_deref(), is_tty);
         return Ok(());
@@ -1181,6 +1203,9 @@ pub fn handle_session_search(
             total_sessions,
             total_sessions
         );
+    }
+    if let Some(note) = recycled_note {
+        println!("[{note}]");
     }
 
     Ok(())

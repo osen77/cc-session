@@ -166,7 +166,8 @@ ccs session maintain --dry-run
 # 默认列表隐藏已维护会话；需要时显式查看
 ccs session list --include-hidden
 
-# search 默认包含 hidden/recycled；只搜索 active
+# search 默认折叠回收区的命中，只提示条数；展开它们，或只搜索 active
+ccs session search "关键词" --include-hidden
 ccs session search "关键词" --active-only
 
 # 查看判定原因、保护会话、恢复本地回收副本
@@ -181,7 +182,7 @@ ccs session --source omp show <session-id>
 
 维护默认关闭；启用后由 `list`、`projects`、`overview` 和交互界面等 session 流程惰性推进文件动作，不安装后台 daemon；`search`/`show` 只读取并展示现有可见性。保守分类器的默认生命周期是：最后活动满 24 小时后才允许隐藏，首次隐藏满 7 天后回收到本机 maintenance store，首次隐藏满 30 天后清除本地回收副本；每次最多执行 50 个文件动作。自定义标题、`keep` 和较长会话会受到硬保护。
 
-`list`、`overview` 和交互列表默认隐藏 `hidden`/`recycled`，使用 `--include-hidden` 查看；`search` 默认包含它们，使用 `--active-only` 排除。`purged_local` 只表示本机副本已清除，不代表远端永久删除。
+`list`、`overview` 和交互列表默认隐藏 `hidden`/`recycled`，使用 `--include-hidden` 查看；`search` 默认包含 hidden，回收区的命中只提示条数，用 `--include-hidden` 展开、`--active-only` 全部排除。`purged_local` 只表示本机副本已清除，不代表远端永久删除。
 
 自动维护不会生成 tombstone。Claude Code 对相同远端 revision 使用本地 suppression 防止 pull 复活；远端内容变化时会恢复新 revision。跨设备永久删除仍只能由显式 `ccs session delete` 或手动 `ccs push --prune` 发起。
 

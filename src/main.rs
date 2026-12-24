@@ -1465,6 +1465,7 @@ fn main() -> Result<()> {
                             phrase,
                             deep,
                             include_ignored,
+                            include_hidden,
                         ),
                         json,
                     )?;

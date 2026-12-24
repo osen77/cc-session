@@ -658,7 +658,7 @@ Session maintenance 默认关闭。执行 `ccs session maintain --enable` 后，
 可见性规则：
 
 - `list`、`projects`、`overview` 和交互列表默认只显示 active；加 `--include-hidden` 才包含 hidden/recycled；
-- `search` 默认包含 active、hidden 和 recycled；加 `--active-only` 排除后两者；
+- `search` 默认包含 active 和 hidden，recycled 的命中只提示条数（JSON 为 `recycled_sessions`）；加 `--include-hidden` 展开，加 `--active-only` 排除后两者；
 - `show`、`explain` 和 `restore` 使用 `(source, session_id)` 消歧；JSON 的 `visibility` 字段为增量字段，`schema_version` 仍为 `1`。
 
 `purged_local` 只表示本机 maintenance 副本已清除。自动 hide/recycle/purge 不生成 tombstone：Claude 同 fingerprint 的远端副本通过本地 suppression 避免 pull 反复复活，远端内容变化则作为新 revision 恢复。跨设备永久删除仍只能由显式 `ccs session delete` 或手动 `ccs push --prune` 发起；限时 `unlock-delete` 自动路径也不会删除 maintenance-suppressed 会话。

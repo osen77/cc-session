@@ -73,7 +73,7 @@ Codex/OMP/Agy 均不参与同步（`repo_relative_path` 返回 `None`）；Agy �
 ### 3. 测试会话维护 (`session_maintenance/`)
 - 默认开启（`SessionMaintenanceSettings::enabled` 缺省 `true`）；由 `list/projects/overview/interactive` 惰性推进，无 daemon；`search/show` 为 `ObserveOnly`。
 - 生命周期：活动满 24h → Hidden；首次隐藏满 7d → Recycled；首次隐藏满 30d → PurgedLocal；每次最多 50 个文件动作。
-- `list/projects/overview/interactive` 默认隐藏 Hidden/Recycled（`--include-hidden` 显示）；`search` 默认包含（`--active-only` 排除）。
+- `list/projects/overview/interactive` 默认隐藏 Hidden/Recycled（`--include-hidden` 显示）；`search` 默认包含 Hidden、把 Recycled 折叠成条数（`--include-hidden` 展开，`--active-only` 全部排除）。
 - 回收事务在触碰 source 前写 pending journal，校验 trusted-root、regular non-symlink、fingerprint 与 no-clobber。
 - 外置项目根：`recycle.rs::MutationAccess` 区分发起者。`Automatic`（`run_maintenance`、`keep`）对外置 Claude 项目一律拒绝；`UserRequested` 只给 `session clean` / `session restore`，经 `project_roots::file_boundary` 取得已验证的物理根。不要把前者放开：积压的回收记录会在下一次 `list` 时被永久清除。
 - 附属目录 `<session_id>/` 只由显式 clean 带走，存为回收副本旁的 `<fingerprint>.sidecar`。顺序是 journal → 附属目录 → 主文件 → 删除源附属目录；主文件移动前失败则原路退回，之后由 `reconcile_pending` 完成。自动回收不移动附属目录，恢复和 purge 见到就一并处理。跨卷时先检查剩余空间。

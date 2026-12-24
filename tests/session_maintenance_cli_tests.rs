@@ -298,11 +298,26 @@ fn recycled_sessions_appear_in_search_show_and_include_hidden_list_only() {
     assert!(stdout(&hidden_list).contains("[recycled]"));
     assert!(stdout(&hidden_list).contains("[hidden]"));
 
-    let search = fixture.run(&["session", "search", "recycled-keyword"]);
+    let folded = fixture.run(&["session", "search", "recycled-keyword"]);
+    assert!(folded.status.success());
+    assert!(!stdout(&folded).contains("[recycled]"));
+    assert!(stdout(&folded).contains("回收区另有 1 个会话命中"));
+    let folded = fixture.run(&["session", "search", "recycled-keyword", "--json"]);
+    let payload: Value = serde_json::from_str(&stdout(&folded)).expect("folded JSON");
+    assert_eq!(payload["recycled_sessions"], 1);
+    assert_eq!(payload["session_results"].as_array().unwrap().len(), 0);
+
+    let search = fixture.run(&["session", "search", "recycled-keyword", "--include-hidden"]);
     assert!(search.status.success(), "{}", stderr(&search));
     assert!(stdout(&search).contains("[recycled]"));
 
-    let search_json = fixture.run(&["session", "search", "recycled-keyword", "--json"]);
+    let search_json = fixture.run(&[
+        "session",
+        "search",
+        "recycled-keyword",
+        "--include-hidden",
+        "--json",
+    ]);
     assert!(search_json.status.success(), "{}", stderr(&search_json));
     let payload: Value = serde_json::from_str(&stdout(&search_json)).expect("search JSON");
     assert_eq!(payload["session_results"][0]["visibility"], "recycled");
@@ -372,7 +387,7 @@ fn specific_restore_moves_recycled_copy_back_for_all_sources_and_keeps_it() {
     for (source, id, relative, content) in fixtures {
         let fixture = Fixture::empty();
         let final_path = fixture.write_recycled(source, id, relative, "restore-project", content);
-        let probe = fixture.run(&["session", "search", "restore", "--source", source, "--json"]);
+        let probe = fixture.run(&["session", "search", "restore", "--include-hidden", "--source", source, "--json"]);
         assert!(probe.status.success(), "{}", stderr(&probe));
         let probe_json: Value = serde_json::from_str(&stdout(&probe)).expect("probe JSON");
         assert_eq!(
