@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Matcher"],"fn":["add_rules","compile","is_home_relative","is_path_rule","normalize_rule","remove_rules","same_rule","split_ignored"],"struct":["IgnoreRules","ScopedSessions"]};

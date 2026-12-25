@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["SyncScopeMode"],"fn":["language_name","show_config","update_config"],"struct":["AutoMemorySettings","ConfigSyncSettings","FilterConfig","HooksSettings","SessionMaintenanceSettings","SessionSearchSettings","SyncScopeSettings"]};

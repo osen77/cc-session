@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["BASE_DIRS"],"fn":["apply_all","apply_used","ensure_clean","ensure_files","ensure_projects","ensure_projects_dir","hidden_projects","is_partial_checkout","local_projects","modified_in","pinned","prepare_restore","project_of","projects_in_scope","projects_prefix","repo_projects","unsupported","widen"]};

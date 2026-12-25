@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MIN_PROJECTS_PER_DIRECTORY"],"fn":["build_ignore_options","coverage","covered","handle_session_ignore","print_ignore_list","project_directories","scan_for_ignore","selection_changes"],"struct":["IgnoreOption"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_PAGE_SIZE"],"enum":["NavOutcome"],"fn":["effective_size","erase","pad_to_width","render","truncate_to_width"],"struct":["NavSelect","NavState","RawModeGuard"]};

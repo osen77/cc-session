@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["SPACE_MARGIN"],"fn":["available_space","copy_file","copy_link","copy_missing","crosses_volumes","delete_recycled","ensure_space","existing_directory","first_conflict","flush","recycled_sidecar_relative_path","remove_copied","same_file_version","same_item","sidecar_relative_path","transfer","tree_stats"],"struct":["TreeStats"]};

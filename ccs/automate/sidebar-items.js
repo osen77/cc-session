@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_PUSH_TIME"],"enum":["SyncMethod"],"fn":["choose_sync_method","handle_automate_setup","handle_automate_status","handle_automate_uninstall","mention_wrapper","stop_schedule","unless_cancelled","use_hooks"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["localize","localize_rendered","untranslated"]};

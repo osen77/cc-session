@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["VerbosityLevel"],"fn":["cleanup_old_snapshots","cleanup_old_snapshots_with_dir","preview_undo_pull","undo_pull"],"struct":["Snapshot","SnapshotCleanupConfig","UndoPreview"]};

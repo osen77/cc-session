@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["extract_file_hint","first_entry_value","for_each_line_reversed","format_user_interaction","is_user_interaction_result","project_name_from_cwd","recent_user_texts","simplify_text_content","simplify_text_content_with_limit"],"struct":["ConversationEntry","ConversationSession","ParseOutcome"]};

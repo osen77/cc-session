@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["LEGACY_NO_LOCAL_PROJECT_REASON"],"struct":["PullGuardEntry","PullGuardRegistry","PullGuardState"]};

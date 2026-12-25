@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["display_text","generate_report","get_sync_state_dir","load_latest_report","save_conflict_report"],"struct":["ConflictDetail","ConflictReport"]};

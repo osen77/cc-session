@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["QUICK_TRY_USER_MESSAGES","RECENT_HOURS","SHORT_SCRIPT_RECORDS","SMALL_PROJECT_SESSIONS"],"enum":["CleanupCategory","Protection"],"fn":["categorize","format_bytes","group","protection"],"struct":["CleanupGroup","Offered","SessionFacts"]};

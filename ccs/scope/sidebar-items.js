@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["apply_used","cancelled","edit_pinned","handle_scope","lock","prompt_mode","prompt_pinned","show","unless_cancelled","use_all","use_used"],"struct":["ModeChoice","ProjectChoice"]};

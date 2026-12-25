@@ -1,0 +1,347 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/i18n/help.rs`."><title>help.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-020b02a2.css"><script id="default-settings" 
+data-use_system_theme="false"
+data-theme="ayu"></script><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="claude_code_sync" data-themes="" data-resource-suffix="" data-rustdoc-version="1.101.0 (4fe83d837 2026-12-22)" data-channel="1.101.0" data-search-js="search-835b9732.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-b2682d9c.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">claude_code_sync/i18n/</div>help.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Chinese command help and argument errors.
+<a href=#2 id=2 data-nosnippet>2</a>//!
+<a href=#3 id=3 data-nosnippet>3</a>//! The English text lives in the doc comments of the clap definitions; [`HELP_ZH`] maps it
+<a href=#4 id=4 data-nosnippet>4</a>//! to Chinese. A test in main.rs fails when a command or option has no entry here.
+<a href=#5 id=5 data-nosnippet>5</a>
+<a href=#6 id=6 data-nosnippet>6</a></span><span class="kw">use </span>clap::Command;
+<a href=#7 id=7 data-nosnippet>7</a>
+<a href=#8 id=8 data-nosnippet>8</a><span class="doccomment">/// Replace the about/help texts of a command tree with their Chinese versions.
+<a href=#9 id=9 data-nosnippet>9</a></span><span class="kw">pub fn </span>localize(command: Command) -&gt; Command {
+<a href=#10 id=10 data-nosnippet>10</a>    <span class="kw">let </span><span class="kw-2">mut </span>command = command.mut_args(|arg| {
+<a href=#11 id=11 data-nosnippet>11</a>        <span class="kw">let </span>short = arg.get_help().and_then(|text| lookup(<span class="kw-2">&amp;</span>text.to_string()));
+<a href=#12 id=12 data-nosnippet>12</a>        <span class="kw">let </span>long = arg.get_long_help().map(|text| text.to_string());
+<a href=#13 id=13 data-nosnippet>13</a>        <span class="kw">let </span>arg = <span class="kw">match </span>short {
+<a href=#14 id=14 data-nosnippet>14</a>            <span class="prelude-val">Some</span>(text) =&gt; arg.help(text),
+<a href=#15 id=15 data-nosnippet>15</a>            <span class="prelude-val">None </span>=&gt; arg,
+<a href=#16 id=16 data-nosnippet>16</a>        };
+<a href=#17 id=17 data-nosnippet>17</a>        <span class="kw">match </span>long {
+<a href=#18 id=18 data-nosnippet>18</a>            <span class="comment">// One Chinese text serves both `-h` and `--help`.
+<a href=#19 id=19 data-nosnippet>19</a>            </span><span class="prelude-val">Some</span>(<span class="kw">_</span>) =&gt; arg.long_help(<span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>str&gt;),
+<a href=#20 id=20 data-nosnippet>20</a>            <span class="prelude-val">None </span>=&gt; arg,
+<a href=#21 id=21 data-nosnippet>21</a>        }
+<a href=#22 id=22 data-nosnippet>22</a>    });
+<a href=#23 id=23 data-nosnippet>23</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(text) = command
+<a href=#24 id=24 data-nosnippet>24</a>        .get_about()
+<a href=#25 id=25 data-nosnippet>25</a>        .and_then(|text| lookup(<span class="kw-2">&amp;</span>text.to_string()))
+<a href=#26 id=26 data-nosnippet>26</a>    {
+<a href=#27 id=27 data-nosnippet>27</a>        command = command.about(text).long_about(<span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>str&gt;);
+<a href=#28 id=28 data-nosnippet>28</a>    }
+<a href=#29 id=29 data-nosnippet>29</a>    command.mut_subcommands(localize)
+<a href=#30 id=30 data-nosnippet>30</a>}
+<a href=#31 id=31 data-nosnippet>31</a>
+<a href=#32 id=32 data-nosnippet>32</a><span class="doccomment">/// English texts in this command tree that have no Chinese version, and commands or
+<a href=#33 id=33 data-nosnippet>33</a>/// options without any description.
+<a href=#34 id=34 data-nosnippet>34</a></span><span class="kw">pub fn </span>untranslated(command: <span class="kw-2">&amp;</span>Command) -&gt; Vec&lt;String&gt; {
+<a href=#35 id=35 data-nosnippet>35</a>    <span class="kw">fn </span>visit(command: <span class="kw-2">&amp;</span>Command, path: <span class="kw-2">&amp;</span>str, missing: <span class="kw-2">&amp;mut </span>Vec&lt;String&gt;) {
+<a href=#36 id=36 data-nosnippet>36</a>        <span class="kw">let </span>path = <span class="macro">format!</span>(<span class="string">"{path} {}"</span>, command.get_name());
+<a href=#37 id=37 data-nosnippet>37</a>        <span class="kw">let </span><span class="kw-2">mut </span>check = |place: String, text: <span class="prelude-ty">Option</span>&lt;String&gt;| <span class="kw">match </span>text {
+<a href=#38 id=38 data-nosnippet>38</a>            <span class="prelude-val">Some</span>(text) <span class="kw">if </span>lookup(<span class="kw-2">&amp;</span>text).is_some() =&gt; {}
+<a href=#39 id=39 data-nosnippet>39</a>            <span class="prelude-val">Some</span>(text) =&gt; missing.push(<span class="macro">format!</span>(<span class="string">"{place}: {text}"</span>)),
+<a href=#40 id=40 data-nosnippet>40</a>            <span class="prelude-val">None </span>=&gt; missing.push(<span class="macro">format!</span>(<span class="string">"{place}: no description"</span>)),
+<a href=#41 id=41 data-nosnippet>41</a>        };
+<a href=#42 id=42 data-nosnippet>42</a>        check(
+<a href=#43 id=43 data-nosnippet>43</a>            path.clone(),
+<a href=#44 id=44 data-nosnippet>44</a>            command.get_about().map(|text| text.to_string()),
+<a href=#45 id=45 data-nosnippet>45</a>        );
+<a href=#46 id=46 data-nosnippet>46</a>        <span class="kw">for </span>arg <span class="kw">in </span>command.get_arguments() {
+<a href=#47 id=47 data-nosnippet>47</a>            check(
+<a href=#48 id=48 data-nosnippet>48</a>                <span class="macro">format!</span>(<span class="string">"{path} &lt;{}&gt;"</span>, arg.get_id()),
+<a href=#49 id=49 data-nosnippet>49</a>                arg.get_help().map(|text| text.to_string()),
+<a href=#50 id=50 data-nosnippet>50</a>            );
+<a href=#51 id=51 data-nosnippet>51</a>        }
+<a href=#52 id=52 data-nosnippet>52</a>        <span class="kw">for </span>sub <span class="kw">in </span>command.get_subcommands() {
+<a href=#53 id=53 data-nosnippet>53</a>            visit(sub, <span class="kw-2">&amp;</span>path, missing);
+<a href=#54 id=54 data-nosnippet>54</a>        }
+<a href=#55 id=55 data-nosnippet>55</a>    }
+<a href=#56 id=56 data-nosnippet>56</a>    <span class="kw">let </span><span class="kw-2">mut </span>missing = Vec::new();
+<a href=#57 id=57 data-nosnippet>57</a>    visit(command, <span class="string">""</span>, <span class="kw-2">&amp;mut </span>missing);
+<a href=#58 id=58 data-nosnippet>58</a>    missing
+<a href=#59 id=59 data-nosnippet>59</a>}
+<a href=#60 id=60 data-nosnippet>60</a>
+<a href=#61 id=61 data-nosnippet>61</a><span class="kw">fn </span>lookup(english: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
+<a href=#62 id=62 data-nosnippet>62</a>    HELP_ZH
+<a href=#63 id=63 data-nosnippet>63</a>        .iter()
+<a href=#64 id=64 data-nosnippet>64</a>        .find(|(source, <span class="kw">_</span>)| <span class="kw-2">*</span>source == english)
+<a href=#65 id=65 data-nosnippet>65</a>        .map(|(<span class="kw">_</span>, chinese)| <span class="kw-2">*</span>chinese)
+<a href=#66 id=66 data-nosnippet>66</a>}
+<a href=#67 id=67 data-nosnippet>67</a>
+<a href=#68 id=68 data-nosnippet>68</a><span class="doccomment">/// Translate the wording clap itself adds to a rendered help page or argument error.
+<a href=#69 id=69 data-nosnippet>69</a>/// `text` may contain ANSI styling.
+<a href=#70 id=70 data-nosnippet>70</a></span><span class="kw">pub fn </span>localize_rendered(text: <span class="kw-2">&amp;</span>str, is_error: bool) -&gt; String {
+<a href=#71 id=71 data-nosnippet>71</a>    <span class="kw">let </span><span class="kw-2">mut </span>text = replace_all(text, LABELS);
+<a href=#72 id=72 data-nosnippet>72</a>    <span class="kw">if </span>is_error {
+<a href=#73 id=73 data-nosnippet>73</a>        text = replace_all(<span class="kw-2">&amp;</span>text, ERRORS);
+<a href=#74 id=74 data-nosnippet>74</a>    }
+<a href=#75 id=75 data-nosnippet>75</a>    text
+<a href=#76 id=76 data-nosnippet>76</a>}
+<a href=#77 id=77 data-nosnippet>77</a>
+<a href=#78 id=78 data-nosnippet>78</a><span class="kw">fn </span>replace_all(text: <span class="kw-2">&amp;</span>str, table: <span class="kw-2">&amp;</span>[(<span class="kw-2">&amp;</span>str, <span class="kw-2">&amp;</span>str)]) -&gt; String {
+<a href=#79 id=79 data-nosnippet>79</a>    table
+<a href=#80 id=80 data-nosnippet>80</a>        .iter()
+<a href=#81 id=81 data-nosnippet>81</a>        .fold(text.to_string(), |text, (from, to)| text.replace(from, to))
+<a href=#82 id=82 data-nosnippet>82</a>}
+<a href=#83 id=83 data-nosnippet>83</a>
+<a href=#84 id=84 data-nosnippet>84</a><span class="doccomment">/// Longer texts first where one contains another.
+<a href=#85 id=85 data-nosnippet>85</a></span><span class="kw">const </span>LABELS: <span class="kw-2">&amp;</span>[(<span class="kw-2">&amp;</span>str, <span class="kw-2">&amp;</span>str)] = <span class="kw-2">&amp;</span>[
+<a href=#86 id=86 data-nosnippet>86</a>    (<span class="string">"Usage:"</span>, <span class="string">"用法:"</span>),
+<a href=#87 id=87 data-nosnippet>87</a>    (<span class="string">"Commands:"</span>, <span class="string">"命令:"</span>),
+<a href=#88 id=88 data-nosnippet>88</a>    (<span class="string">"Arguments:"</span>, <span class="string">"参数:"</span>),
+<a href=#89 id=89 data-nosnippet>89</a>    (<span class="string">"Options:"</span>, <span class="string">"选项:"</span>),
+<a href=#90 id=90 data-nosnippet>90</a>    (<span class="string">"[default: "</span>, <span class="string">"[默认: "</span>),
+<a href=#91 id=91 data-nosnippet>91</a>    (<span class="string">"[possible values: "</span>, <span class="string">"[可选值: "</span>),
+<a href=#92 id=92 data-nosnippet>92</a>    (<span class="string">"Possible values:"</span>, <span class="string">"可选值:"</span>),
+<a href=#93 id=93 data-nosnippet>93</a>    (
+<a href=#94 id=94 data-nosnippet>94</a>        <span class="string">"Print this message or the help of the given subcommand(s)"</span>,
+<a href=#95 id=95 data-nosnippet>95</a>        <span class="string">"显示本帮助，或指定子命令的帮助"</span>,
+<a href=#96 id=96 data-nosnippet>96</a>    ),
+<a href=#97 id=97 data-nosnippet>97</a>    (
+<a href=#98 id=98 data-nosnippet>98</a>        <span class="string">"Print help (see more with '--help')"</span>,
+<a href=#99 id=99 data-nosnippet>99</a>        <span class="string">"显示帮助（--help 更详细）"</span>,
+<a href=#100 id=100 data-nosnippet>100</a>    ),
+<a href=#101 id=101 data-nosnippet>101</a>    (
+<a href=#102 id=102 data-nosnippet>102</a>        <span class="string">"Print help (see a summary with '-h')"</span>,
+<a href=#103 id=103 data-nosnippet>103</a>        <span class="string">"显示帮助（-h 为摘要）"</span>,
+<a href=#104 id=104 data-nosnippet>104</a>    ),
+<a href=#105 id=105 data-nosnippet>105</a>    (<span class="string">"Print help for the subcommand(s)"</span>, <span class="string">"要查看帮助的子命令"</span>),
+<a href=#106 id=106 data-nosnippet>106</a>    (<span class="string">"Print help"</span>, <span class="string">"显示帮助"</span>),
+<a href=#107 id=107 data-nosnippet>107</a>    (<span class="string">"Print version"</span>, <span class="string">"显示版本"</span>),
+<a href=#108 id=108 data-nosnippet>108</a>];
+<a href=#109 id=109 data-nosnippet>109</a>
+<a href=#110 id=110 data-nosnippet>110</a><span class="doccomment">/// Fragments of clap's error messages. Quoted values sit between them, so each fragment
+<a href=#111 id=111 data-nosnippet>111</a>/// has to read correctly on its own side of the value.
+<a href=#112 id=112 data-nosnippet>112</a></span><span class="kw">const </span>ERRORS: <span class="kw-2">&amp;</span>[(<span class="kw-2">&amp;</span>str, <span class="kw-2">&amp;</span>str)] = <span class="kw-2">&amp;</span>[
+<a href=#113 id=113 data-nosnippet>113</a>    (<span class="string">"error:"</span>, <span class="string">"错误:"</span>),
+<a href=#114 id=114 data-nosnippet>114</a>    (<span class="string">"tip:"</span>, <span class="string">"提示:"</span>),
+<a href=#115 id=115 data-nosnippet>115</a>    (<span class="string">"unexpected argument '"</span>, <span class="string">"不支持的参数 '"</span>),
+<a href=#116 id=116 data-nosnippet>116</a>    (<span class="string">"' found"</span>, <span class="string">"'"</span>),
+<a href=#117 id=117 data-nosnippet>117</a>    (<span class="string">"unrecognized subcommand '"</span>, <span class="string">"没有这个命令 '"</span>),
+<a href=#118 id=118 data-nosnippet>118</a>    (<span class="string">"invalid value '"</span>, <span class="string">"无效的值 '"</span>),
+<a href=#119 id=119 data-nosnippet>119</a>    (<span class="string">"' for '"</span>, <span class="string">"'，参数 '"</span>),
+<a href=#120 id=120 data-nosnippet>120</a>    (<span class="string">"invalid digit found in string"</span>, <span class="string">"需要填数字"</span>),
+<a href=#121 id=121 data-nosnippet>121</a>    (
+<a href=#122 id=122 data-nosnippet>122</a>        <span class="string">"cannot parse integer from empty string"</span>,
+<a href=#123 id=123 data-nosnippet>123</a>        <span class="string">"需要填数字，不能为空"</span>,
+<a href=#124 id=124 data-nosnippet>124</a>    ),
+<a href=#125 id=125 data-nosnippet>125</a>    (<span class="string">"number too large to fit in target type"</span>, <span class="string">"数字太大"</span>),
+<a href=#126 id=126 data-nosnippet>126</a>    (
+<a href=#127 id=127 data-nosnippet>127</a>        <span class="string">"the following required arguments were not provided:"</span>,
+<a href=#128 id=128 data-nosnippet>128</a>        <span class="string">"缺少必填参数："</span>,
+<a href=#129 id=129 data-nosnippet>129</a>    ),
+<a href=#130 id=130 data-nosnippet>130</a>    (
+<a href=#131 id=131 data-nosnippet>131</a>        <span class="string">"one or more required arguments were not provided"</span>,
+<a href=#132 id=132 data-nosnippet>132</a>        <span class="string">"缺少必填参数"</span>,
+<a href=#133 id=133 data-nosnippet>133</a>    ),
+<a href=#134 id=134 data-nosnippet>134</a>    (<span class="string">"the argument '"</span>, <span class="string">"参数 '"</span>),
+<a href=#135 id=135 data-nosnippet>135</a>    (
+<a href=#136 id=136 data-nosnippet>136</a>        <span class="string">"' cannot be used with one or more of the other specified arguments"</span>,
+<a href=#137 id=137 data-nosnippet>137</a>        <span class="string">"' 不能和其他已填参数一起用"</span>,
+<a href=#138 id=138 data-nosnippet>138</a>    ),
+<a href=#139 id=139 data-nosnippet>139</a>    (<span class="string">"' cannot be used with:"</span>, <span class="string">"' 不能和下列参数一起用："</span>),
+<a href=#140 id=140 data-nosnippet>140</a>    (<span class="string">"' cannot be used with '"</span>, <span class="string">"' 不能搭配 '"</span>),
+<a href=#141 id=141 data-nosnippet>141</a>    (<span class="string">"' cannot be used multiple times"</span>, <span class="string">"' 只能填一次"</span>),
+<a href=#142 id=142 data-nosnippet>142</a>    (<span class="string">"a value is required for '"</span>, <span class="string">"缺少参数值 '"</span>),
+<a href=#143 id=143 data-nosnippet>143</a>    (<span class="string">"' but none was supplied"</span>, <span class="string">"'"</span>),
+<a href=#144 id=144 data-nosnippet>144</a>    (
+<a href=#145 id=145 data-nosnippet>145</a>        <span class="string">"' requires a subcommand but one was not provided"</span>,
+<a href=#146 id=146 data-nosnippet>146</a>        <span class="string">"' 后面要跟一个子命令"</span>,
+<a href=#147 id=147 data-nosnippet>147</a>    ),
+<a href=#148 id=148 data-nosnippet>148</a>    (<span class="string">"[subcommands: "</span>, <span class="string">"[子命令: "</span>),
+<a href=#149 id=149 data-nosnippet>149</a>    (<span class="string">"a similar argument exists: "</span>, <span class="string">"是不是想用 "</span>),
+<a href=#150 id=150 data-nosnippet>150</a>    (<span class="string">"some similar arguments exist: "</span>, <span class="string">"是不是想用 "</span>),
+<a href=#151 id=151 data-nosnippet>151</a>    (<span class="string">"a similar subcommand exists: "</span>, <span class="string">"是不是想用 "</span>),
+<a href=#152 id=152 data-nosnippet>152</a>    (<span class="string">"some similar subcommands exist: "</span>, <span class="string">"是不是想用 "</span>),
+<a href=#153 id=153 data-nosnippet>153</a>    (<span class="string">"a similar value exists: "</span>, <span class="string">"是不是想用 "</span>),
+<a href=#154 id=154 data-nosnippet>154</a>    (<span class="string">"some similar values exist: "</span>, <span class="string">"是不是想用 "</span>),
+<a href=#155 id=155 data-nosnippet>155</a>    (<span class="string">"' as a value, use '"</span>, <span class="string">"' 当作值传入，请写 '"</span>),
+<a href=#156 id=156 data-nosnippet>156</a>    (<span class="string">"to pass '"</span>, <span class="string">"要把 '"</span>),
+<a href=#157 id=157 data-nosnippet>157</a>    (<span class="string">"For more information, try '"</span>, <span class="string">"查看用法：'"</span>),
+<a href=#158 id=158 data-nosnippet>158</a>    (<span class="string">"'.\n"</span>, <span class="string">"'\n"</span>),
+<a href=#159 id=159 data-nosnippet>159</a>];
+<a href=#160 id=160 data-nosnippet>160</a>
+<a href=#161 id=161 data-nosnippet>161</a><span class="kw">const </span>HELP_ZH: <span class="kw-2">&amp;</span>[(<span class="kw-2">&amp;</span>str, <span class="kw-2">&amp;</span>str)] = <span class="kw-2">&amp;</span>[
+<a href=#162 id=162 data-nosnippet>162</a>    <span class="comment">// Commands
+<a href=#163 id=163 data-nosnippet>163</a>    </span>(<span class="string">"Sync Claude Code conversation history with git repositories"</span>, <span class="string">"用 git 仓库同步 Claude Code 会话，并检索本机各类 AI 会话"</span>),
+<a href=#164 id=164 data-nosnippet>164</a>    (<span class="string">"Initialize a new sync repository"</span>, <span class="string">"初始化同步仓库"</span>),
+<a href=#165 id=165 data-nosnippet>165</a>    (<span class="string">"Push local Claude Code history to the sync repository"</span>, <span class="string">"把本机会话推送到同步仓库"</span>),
+<a href=#166 id=166 data-nosnippet>166</a>    (<span class="string">"Pull and merge history from the sync repository"</span>, <span class="string">"从同步仓库拉取会话并合并"</span>),
+<a href=#167 id=167 data-nosnippet>167</a>    (<span class="string">"Sync bidirectionally (pull then push)"</span>, <span class="string">"双向同步（先拉取再推送）"</span>),
+<a href=#168 id=168 data-nosnippet>168</a>    (<span class="string">"Show sync status and conflicts"</span>, <span class="string">"查看同步状态和冲突"</span>),
+<a href=#169 id=169 data-nosnippet>169</a>    (<span class="string">"Configure sync settings"</span>, <span class="string">"修改设置（同步规则、界面语言等）"</span>),
+<a href=#170 id=170 data-nosnippet>170</a>    (<span class="string">"View conflict reports"</span>, <span class="string">"查看冲突报告"</span>),
+<a href=#171 id=171 data-nosnippet>171</a>    (<span class="string">"Manage git remote configuration"</span>, <span class="string">"管理远端仓库地址"</span>),
+<a href=#172 id=172 data-nosnippet>172</a>    (<span class="string">"Undo the last pull"</span>, <span class="string">"撤销上一次拉取"</span>),
+<a href=#173 id=173 data-nosnippet>173</a>    (<span class="string">"View and manage operation history"</span>, <span class="string">"查看和管理操作记录"</span>),
+<a href=#174 id=174 data-nosnippet>174</a>    (<span class="string">"Choose which projects this device keeps in sync"</span>, <span class="string">"选择本机同步哪些项目"</span>),
+<a href=#175 id=175 data-nosnippet>175</a>    (<span class="string">"Interactive setup wizard for first-time configuration"</span>, <span class="string">"首次使用的设置向导"</span>),
+<a href=#176 id=176 data-nosnippet>176</a>    (<span class="string">"Check for updates and update to the latest version"</span>, <span class="string">"检查并更新到最新版本"</span>),
+<a href=#177 id=177 data-nosnippet>177</a>    (<span class="string">"Uninstall ccs and clean up all artifacts"</span>, <span class="string">"卸载 ccs 并清理相关文件"</span>),
+<a href=#178 id=178 data-nosnippet>178</a>    (<span class="string">"Clean up old snapshot files"</span>, <span class="string">"清理旧快照"</span>),
+<a href=#179 id=179 data-nosnippet>179</a>    (<span class="string">"Configure local scheduled safe pushes"</span>, <span class="string">"设置本机定时推送"</span>),
+<a href=#180 id=180 data-nosnippet>180</a>    (<span class="string">"Manage Claude Code hooks for automatic sync"</span>, <span class="string">"管理自动同步用的 Claude Code hooks"</span>),
+<a href=#181 id=181 data-nosnippet>181</a>    (<span class="string">"Manage wrapper script for automatic pull on startup"</span>, <span class="string">"管理启动时自动拉取的包装脚本"</span>),
+<a href=#182 id=182 data-nosnippet>182</a>    (<span class="string">"Choose how this device syncs: with Claude Code, on a schedule, or by hand"</span>, <span class="string">"选择本机的同步方式：随 Claude Code、定时或手动"</span>),
+<a href=#183 id=183 data-nosnippet>183</a>    (<span class="string">"Sync Claude Code configuration files across devices"</span>, <span class="string">"跨设备同步 Claude Code 配置文件"</span>),
+<a href=#184 id=184 data-nosnippet>184</a>    (<span class="string">"Internal command for UserPromptSubmit hook (new project detection)"</span>, <span class="string">"内部命令：UserPromptSubmit hook（检测新项目）"</span>),
+<a href=#185 id=185 data-nosnippet>185</a>    (<span class="string">"Internal command for SessionStart hook (pull on startup)"</span>, <span class="string">"内部命令：SessionStart hook（启动时拉取）"</span>),
+<a href=#186 id=186 data-nosnippet>186</a>    (<span class="string">"Internal command for Stop hook (push after each response)"</span>, <span class="string">"内部命令：Stop hook（每次回复后推送）"</span>),
+<a href=#187 id=187 data-nosnippet>187</a>    (<span class="string">"Run the detached push worker"</span>, <span class="string">"运行后台推送进程"</span>),
+<a href=#188 id=188 data-nosnippet>188</a>    (<span class="string">"Manage Claude Code conversation sessions"</span>, <span class="string">"浏览、检索和管理会话"</span>),
+<a href=#189 id=189 data-nosnippet>189</a>    (<span class="string">"Temporarily allow push to sync session deletions to the cloud"</span>, <span class="string">"临时允许推送时把删除同步到云端"</span>),
+<a href=#190 id=190 data-nosnippet>190</a>    (<span class="string">"Keep every project"</span>, <span class="string">"同步全部项目"</span>),
+<a href=#191 id=191 data-nosnippet>191</a>    (<span class="string">"Keep only projects used on this device, plus the ones you add"</span>, <span class="string">"只同步本机用到的项目，以及手动添加的项目"</span>),
+<a href=#192 id=192 data-nosnippet>192</a>    (<span class="string">"Show current remote URL"</span>, <span class="string">"显示当前远端地址"</span>),
+<a href=#193 id=193 data-nosnippet>193</a>    (<span class="string">"Set or update remote URL"</span>, <span class="string">"设置或修改远端地址"</span>),
+<a href=#194 id=194 data-nosnippet>194</a>    (<span class="string">"Remove remote"</span>, <span class="string">"移除远端"</span>),
+<a href=#195 id=195 data-nosnippet>195</a>    (<span class="string">"Undo the last pull operation"</span>, <span class="string">"撤销上一次拉取"</span>),
+<a href=#196 id=196 data-nosnippet>196</a>    (<span class="string">"List recent sync operations"</span>, <span class="string">"列出最近的同步操作"</span>),
+<a href=#197 id=197 data-nosnippet>197</a>    (<span class="string">"Show details of the last operation"</span>, <span class="string">"显示最近一次操作的详情"</span>),
+<a href=#198 id=198 data-nosnippet>198</a>    (<span class="string">"Interactively review and select operations to view details"</span>, <span class="string">"交互式选择操作并查看详情"</span>),
+<a href=#199 id=199 data-nosnippet>199</a>    (<span class="string">"Clear all operation history"</span>, <span class="string">"清空操作记录"</span>),
+<a href=#200 id=200 data-nosnippet>200</a>    (<span class="string">"Set when to push"</span>, <span class="string">"设置推送时间"</span>),
+<a href=#201 id=201 data-nosnippet>201</a>    (<span class="string">"Show the schedule and whether it is active"</span>, <span class="string">"显示定时设置和启用状态"</span>),
+<a href=#202 id=202 data-nosnippet>202</a>    (<span class="string">"Turn the scheduled push on"</span>, <span class="string">"启用定时推送"</span>),
+<a href=#203 id=203 data-nosnippet>203</a>    (<span class="string">"Turn the scheduled push off"</span>, <span class="string">"停用定时推送"</span>),
+<a href=#204 id=204 data-nosnippet>204</a>    (<span class="string">"Pause automatic hooks without changing other Claude hooks"</span>, <span class="string">"暂停自动同步，不影响其他 Claude hooks"</span>),
+<a href=#205 id=205 data-nosnippet>205</a>    (<span class="string">"Resume automatic hooks"</span>, <span class="string">"恢复自动同步"</span>),
+<a href=#206 id=206 data-nosnippet>206</a>    (<span class="string">"Show the runtime automatic-hook switch"</span>, <span class="string">"显示自动同步是否暂停"</span>),
+<a href=#207 id=207 data-nosnippet>207</a>    (<span class="string">"Install hooks that pull when Claude Code starts and push after each turn"</span>, <span class="string">"安装 hooks：Claude Code 启动时拉取，每轮对话后推送"</span>),
+<a href=#208 id=208 data-nosnippet>208</a>    (<span class="string">"Remove installed hooks"</span>, <span class="string">"移除已安装的 hooks"</span>),
+<a href=#209 id=209 data-nosnippet>209</a>    (<span class="string">"Show current hooks configuration status"</span>, <span class="string">"显示 hooks 配置状态"</span>),
+<a href=#210 id=210 data-nosnippet>210</a>    (<span class="string">"Check whether installed hooks match this ccs version"</span>, <span class="string">"检查已安装的 hooks 是否与当前版本一致"</span>),
+<a href=#211 id=211 data-nosnippet>211</a>    (<span class="string">"Create wrapper script (claude-sync)"</span>, <span class="string">"创建包装脚本（claude-sync）"</span>),
+<a href=#212 id=212 data-nosnippet>212</a>    (<span class="string">"Remove wrapper script"</span>, <span class="string">"移除包装脚本"</span>),
+<a href=#213 id=213 data-nosnippet>213</a>    (<span class="string">"Show wrapper script path and status"</span>, <span class="string">"显示包装脚本的路径和状态"</span>),
+<a href=#214 id=214 data-nosnippet>214</a>    (<span class="string">"Push local configuration to sync repository"</span>, <span class="string">"把本机配置推送到同步仓库"</span>),
+<a href=#215 id=215 data-nosnippet>215</a>    (<span class="string">"List available device configurations"</span>, <span class="string">"列出各设备的配置"</span>),
+<a href=#216 id=216 data-nosnippet>216</a>    (<span class="string">"Apply configuration from another device"</span>, <span class="string">"应用另一台设备的配置"</span>),
+<a href=#217 id=217 data-nosnippet>217</a>    (<span class="string">"Show configuration sync status"</span>, <span class="string">"显示配置同步状态"</span>),
+<a href=#218 id=218 data-nosnippet>218</a>    (<span class="string">"Run or inspect automatic session maintenance"</span>, <span class="string">"运行或查看会话自动维护"</span>),
+<a href=#219 id=219 data-nosnippet>219</a>    (<span class="string">"Explain maintenance lifecycle state for one session"</span>, <span class="string">"说明某个会话的维护状态和原因"</span>),
+<a href=#220 id=220 data-nosnippet>220</a>    (<span class="string">"Keep a session visible and protected from maintenance"</span>, <span class="string">"保留会话，不被隐藏或清理"</span>),
+<a href=#221 id=221 data-nosnippet>221</a>    (<span class="string">"Remove the keep protection from a session"</span>, <span class="string">"取消会话的保留标记"</span>),
+<a href=#222 id=222 data-nosnippet>222</a>    (<span class="string">"Mark a session as an explicit test candidate"</span>, <span class="string">"把会话标记为测试会话"</span>),
+<a href=#223 id=223 data-nosnippet>223</a>    (<span class="string">"Remove the explicit test marker from a session"</span>, <span class="string">"取消会话的测试标记"</span>),
+<a href=#224 id=224 data-nosnippet>224</a>    (<span class="string">"List all sessions (non-interactive output)"</span>, <span class="string">"列出全部会话（非交互）"</span>),
+<a href=#225 id=225 data-nosnippet>225</a>    (<span class="string">"Search sessions and memory files by keyword (multiple words = AND match)"</span>, <span class="string">"按关键词检索会话和记忆文件（多个词需同时命中）"</span>),
+<a href=#226 id=226 data-nosnippet>226</a>    (<span class="string">"Find throwaway sessions (empty, temporary, script runs) and move them to the recycle store"</span>, <span class="string">"找出空会话、临时会话和脚本会话，移入回收区"</span>),
+<a href=#227 id=227 data-nosnippet>227</a>    (<span class="string">"Choose projects that `session search` skips by default"</span>, <span class="string">"选择检索时默认跳过的项目"</span>),
+<a href=#228 id=228 data-nosnippet>228</a>    (<span class="string">"Show session details (supports drill-down with --tail/--head/--around)"</span>, <span class="string">"查看会话内容（可用 --tail/--head/--around 定位）"</span>),
+<a href=#229 id=229 data-nosnippet>229</a>    (<span class="string">"Rename session (change title)"</span>, <span class="string">"修改会话标题"</span>),
+<a href=#230 id=230 data-nosnippet>230</a>    (<span class="string">"Delete session"</span>, <span class="string">"删除会话"</span>),
+<a href=#231 id=231 data-nosnippet>231</a>    (<span class="string">"Restore sessions deleted by accident (present in sync repo, missing locally)"</span>, <span class="string">"恢复会话（从回收区，或从同步仓库找回本机缺失的）"</span>),
+<a href=#232 id=232 data-nosnippet>232</a>    (<span class="string">"List all projects (non-interactive)"</span>, <span class="string">"列出全部项目（非交互）"</span>),
+<a href=#233 id=233 data-nosnippet>233</a>    (<span class="string">"Overview of all projects with recent session context (for agent consumption)"</span>, <span class="string">"各项目近期会话概览（供 AI Agent 读取）"</span>),
+<a href=#234 id=234 data-nosnippet>234</a>    <span class="comment">// Options
+<a href=#235 id=235 data-nosnippet>235</a>    </span>(<span class="string">"Enable debug logging for console and file output"</span>, <span class="string">"在终端和日志文件中输出调试日志"</span>),
+<a href=#236 id=236 data-nosnippet>236</a>    (<span class="string">"Override the platform log file path"</span>, <span class="string">"指定日志文件路径"</span>),
+<a href=#237 id=237 data-nosnippet>237</a>    (<span class="string">"Local filesystem path where the sync repository will be stored"</span>, <span class="string">"同步仓库在本机的存放路径"</span>),
+<a href=#238 id=238 data-nosnippet>238</a>    (<span class="string">"Remote git URL for cloning or pushing (e.g., git@github.com:user/repo.git)"</span>, <span class="string">"远端 git 地址（如 git@github.com:user/repo.git）"</span>),
+<a href=#239 id=239 data-nosnippet>239</a>    (<span class="string">"Clone from the remote URL instead of initializing a new local repo"</span>, <span class="string">"从远端克隆，不新建本地仓库"</span>),
+<a href=#240 id=240 data-nosnippet>240</a>    (<span class="string">"Path to a TOML configuration file for non-interactive setup"</span>, <span class="string">"用 TOML 配置文件完成设置，不进入交互"</span>),
+<a href=#241 id=241 data-nosnippet>241</a>    (<span class="string">"Commit message (optional)"</span>, <span class="string">"提交说明（可选）"</span>),
+<a href=#242 id=242 data-nosnippet>242</a>    (<span class="string">"Commit message for push (optional)"</span>, <span class="string">"推送时的提交说明（可选）"</span>),
+<a href=#243 id=243 data-nosnippet>243</a>    (<span class="string">"Push to remote after committing"</span>, <span class="string">"提交后推送到远端"</span>),
+<a href=#244 id=244 data-nosnippet>244</a>    (<span class="string">"Branch to push to (default: current branch)"</span>, <span class="string">"推送到哪个分支（默认当前分支）"</span>),
+<a href=#245 id=245 data-nosnippet>245</a>    (<span class="string">"Branch to pull from (default: current branch)"</span>, <span class="string">"从哪个分支拉取（默认当前分支）"</span>),
+<a href=#246 id=246 data-nosnippet>246</a>    (<span class="string">"Branch to sync with (default: current branch)"</span>, <span class="string">"同步哪个分支（默认当前分支）"</span>),
+<a href=#247 id=247 data-nosnippet>247</a>    (<span class="string">"Exclude file attachments (images, etc.) from sync"</span>, <span class="string">"不同步图片等附件"</span>),
+<a href=#248 id=248 data-nosnippet>248</a>    (<span class="string">"Do not sync device configuration (settings.json, CLAUDE.md, etc.)"</span>, <span class="string">"不同步设备配置（settings.json、CLAUDE.md 等）"</span>),
+<a href=#249 id=249 data-nosnippet>249</a>    (<span class="string">"Force-delete sync-repo sessions that are missing locally (escape hatch for accidental-deletion protection). By default missing sessions are protected and kept in the repo"</span>, <span class="string">"强制删除同步仓库中本机已没有的会话；默认会保留，防止误删"</span>),
+<a href=#250 id=250 data-nosnippet>250</a>    (<span class="string">"Force-delete sync-repo sessions that are missing locally during the push phase (escape hatch for accidental-deletion protection)"</span>, <span class="string">"推送时强制删除同步仓库中本机已没有的会话；默认会保留，防止误删"</span>),
+<a href=#251 id=251 data-nosnippet>251</a>    (<span class="string">"Safe automatic push: no deletion propagation or device configuration"</span>, <span class="string">"自动推送用的安全模式：不同步删除，也不同步设备配置"</span>),
+<a href=#252 id=252 data-nosnippet>252</a>    (<span class="string">"Interactive mode - preview changes and confirm before pushing"</span>, <span class="string">"交互模式：先预览，确认后再推送"</span>),
+<a href=#253 id=253 data-nosnippet>253</a>    (<span class="string">"Interactive mode - preview changes and confirm before pulling"</span>, <span class="string">"交互模式：先预览，确认后再拉取"</span>),
+<a href=#254 id=254 data-nosnippet>254</a>    (<span class="string">"Interactive mode - preview changes and confirm before syncing"</span>, <span class="string">"交互模式：先预览，确认后再同步"</span>),
+<a href=#255 id=255 data-nosnippet>255</a>    (<span class="string">"Interactive mode with detailed confirmation"</span>, <span class="string">"交互模式：逐项确认"</span>),
+<a href=#256 id=256 data-nosnippet>256</a>    (<span class="string">"Show detailed verbose output"</span>, <span class="string">"显示详细输出"</span>),
+<a href=#257 id=257 data-nosnippet>257</a>    (<span class="string">"Show minimal quiet output"</span>, <span class="string">"只显示必要输出"</span>),
+<a href=#258 id=258 data-nosnippet>258</a>    (<span class="string">"Pull from remote before merging"</span>, <span class="string">"合并前先从远端拉取"</span>),
+<a href=#259 id=259 data-nosnippet>259</a>    (<span class="string">"Show detailed conflict information"</span>, <span class="string">"显示冲突详情"</span>),
+<a href=#260 id=260 data-nosnippet>260</a>    (<span class="string">"Show which files would be synced"</span>, <span class="string">"显示将要同步的文件"</span>),
+<a href=#261 id=261 data-nosnippet>261</a>    (<span class="string">"Exclude projects older than N days"</span>, <span class="string">"不同步超过 N 天的项目"</span>),
+<a href=#262 id=262 data-nosnippet>262</a>    (<span class="string">"Include only specific project paths (comma-separated patterns)"</span>, <span class="string">"只同步匹配的项目路径（逗号分隔）"</span>),
+<a href=#263 id=263 data-nosnippet>263</a>    (<span class="string">"Exclude specific project paths (comma-separated patterns)"</span>, <span class="string">"不同步匹配的项目路径（逗号分隔）"</span>),
+<a href=#264 id=264 data-nosnippet>264</a>    (<span class="string">"Enable Git LFS for large files"</span>, <span class="string">"用 Git LFS 存大文件"</span>),
+<a href=#265 id=265 data-nosnippet>265</a>    (<span class="string">"File patterns to track with LFS (comma-separated, e.g., \"*.jsonl,*.png\")"</span>, <span class="string">"用 LFS 存哪些文件（逗号分隔，如 \"*.jsonl,*.png\"）"</span>),
+<a href=#266 id=266 data-nosnippet>266</a>    (<span class="string">"SCM backend: git or mercurial (default: git)"</span>, <span class="string">"版本管理后端：git 或 mercurial（默认 git）"</span>),
+<a href=#267 id=267 data-nosnippet>267</a>    (<span class="string">"Subdirectory within sync repo for storing projects (default: \"projects\")"</span>, <span class="string">"同步仓库中存放项目的子目录（默认 \"projects\"）"</span>),
+<a href=#268 id=268 data-nosnippet>268</a>    (<span class="string">"Use only project name instead of full path (enables multi-device sync)"</span>, <span class="string">"只按项目名匹配，不看完整路径（多设备同步需要）"</span>),
+<a href=#269 id=269 data-nosnippet>269</a>    (<span class="string">"Skip session files larger than N MB (1-100, default: 10)"</span>, <span class="string">"跳过超过 N MB 的会话文件（1-100，默认 10）"</span>),
+<a href=#270 id=270 data-nosnippet>270</a>    (<span class="string">"Interface language: zh or en (default: zh)"</span>, <span class="string">"界面语言：zh 中文，en 英文（默认 zh）"</span>),
+<a href=#271 id=271 data-nosnippet>271</a>    (<span class="string">"Show current configuration"</span>, <span class="string">"显示当前设置"</span>),
+<a href=#272 id=272 data-nosnippet>272</a>    (<span class="string">"Interactive configuration menu (select settings to modify)"</span>, <span class="string">"交互菜单，选择要改的设置"</span>),
+<a href=#273 id=273 data-nosnippet>273</a>    (<span class="string">"Step-by-step configuration wizard"</span>, <span class="string">"分步设置向导"</span>),
+<a href=#274 id=274 data-nosnippet>274</a>    (<span class="string">"Output format: json or markdown"</span>, <span class="string">"输出格式：json 或 markdown"</span>),
+<a href=#275 id=275 data-nosnippet>275</a>    (<span class="string">"Output file (default: print to stdout)"</span>, <span class="string">"输出文件（默认打印到终端）"</span>),
+<a href=#276 id=276 data-nosnippet>276</a>    (<span class="string">"Show the current scope without changing it"</span>, <span class="string">"只显示当前范围，不修改"</span>),
+<a href=#277 id=277 data-nosnippet>277</a>    (<span class="string">"Skip the initial sync after setup"</span>, <span class="string">"设置完成后不立即同步"</span>),
+<a href=#278 id=278 data-nosnippet>278</a>    (<span class="string">"Check for updates without installing"</span>, <span class="string">"只检查更新，不安装"</span>),
+<a href=#279 id=279 data-nosnippet>279</a>    (<span class="string">"Skip confirmation prompts"</span>, <span class="string">"跳过确认"</span>),
+<a href=#280 id=280 data-nosnippet>280</a>    (<span class="string">"Skip confirmation"</span>, <span class="string">"跳过确认"</span>),
+<a href=#281 id=281 data-nosnippet>281</a>    (<span class="string">"Show what would be deleted without actually deleting"</span>, <span class="string">"只显示会删除什么，不实际删除"</span>),
+<a href=#282 id=282 data-nosnippet>282</a>    (<span class="string">"Maximum number of snapshots to keep per operation type"</span>, <span class="string">"每类操作最多保留几个快照"</span>),
+<a href=#283 id=283 data-nosnippet>283</a>    (<span class="string">"Maximum age of snapshots to keep (in days)"</span>, <span class="string">"快照最多保留几天"</span>),
+<a href=#284 id=284 data-nosnippet>284</a>    (<span class="string">"Show automation configuration status"</span>, <span class="string">"显示自动同步状态"</span>),
+<a href=#285 id=285 data-nosnippet>285</a>    (<span class="string">"Remove all automation configuration"</span>, <span class="string">"移除全部自动同步设置"</span>),
+<a href=#286 id=286 data-nosnippet>286</a>    (<span class="string">"Filter by project name (skip project selection)"</span>, <span class="string">"只看指定项目（跳过项目选择）"</span>),
+<a href=#287 id=287 data-nosnippet>287</a>    (<span class="string">"Filter by session source (all, claude, codex, omp, agy)"</span>, <span class="string">"只看指定来源的会话"</span>),
+<a href=#288 id=288 data-nosnippet>288</a>    (<span class="string">"Include hidden and recycled maintenance entries"</span>, <span class="string">"包含已隐藏和回收区的会话"</span>),
+<a href=#289 id=289 data-nosnippet>289</a>    (<span class="string">"Window duration in minutes (default: 15)"</span>, <span class="string">"允许多少分钟"</span>),
+<a href=#290 id=290 data-nosnippet>290</a>    (<span class="string">"Close the window now"</span>, <span class="string">"立即关闭"</span>),
+<a href=#291 id=291 data-nosnippet>291</a>    (<span class="string">"Show remaining time / whether the window is active"</span>, <span class="string">"显示是否开启和剩余时间"</span>),
+<a href=#292 id=292 data-nosnippet>292</a>    (<span class="string">"Also keep these projects (comma-separated)"</span>, <span class="string">"额外同步这些项目（逗号分隔）"</span>),
+<a href=#293 id=293 data-nosnippet>293</a>    (<span class="string">"Stop keeping these added projects (comma-separated)"</span>, <span class="string">"不再额外同步这些项目（逗号分隔）"</span>),
+<a href=#294 id=294 data-nosnippet>294</a>    (<span class="string">"Remote name (default: origin)"</span>, <span class="string">"远端名称"</span>),
+<a href=#295 id=295 data-nosnippet>295</a>    (<span class="string">"Remote URL (e.g., https://github.com/user/repo.git)"</span>, <span class="string">"远端地址（如 https://github.com/user/repo.git）"</span>),
+<a href=#296 id=296 data-nosnippet>296</a>    (<span class="string">"Preview the undo without executing it"</span>, <span class="string">"只预览，不实际撤销"</span>),
+<a href=#297 id=297 data-nosnippet>297</a>    (<span class="string">"Number of operations to show (default: 10)"</span>, <span class="string">"显示几条操作"</span>),
+<a href=#298 id=298 data-nosnippet>298</a>    (<span class="string">"Filter by operation type (pull or push)"</span>, <span class="string">"只看某类操作（pull 或 push）"</span>),
+<a href=#299 id=299 data-nosnippet>299</a>    (<span class="string">"Number of operations to show for selection (default: 10)"</span>, <span class="string">"列出几条操作供选择"</span>),
+<a href=#300 id=300 data-nosnippet>300</a>    (<span class="string">"Push once a day at this local time (HH:MM)"</span>, <span class="string">"每天在这个本地时间推送（HH:MM）"</span>),
+<a href=#301 id=301 data-nosnippet>301</a>    (<span class="string">"Push every N hours"</span>, <span class="string">"每 N 小时推送一次"</span>),
+<a href=#302 id=302 data-nosnippet>302</a>    (<span class="string">"Print only a one-line mismatch message"</span>, <span class="string">"不一致时只输出一行提示"</span>),
+<a href=#303 id=303 data-nosnippet>303</a>    (<span class="string">"Overwrite existing wrapper script"</span>, <span class="string">"覆盖已有的包装脚本"</span>),
+<a href=#304 id=304 data-nosnippet>304</a>    (<span class="string">"Device name to apply configuration from"</span>, <span class="string">"要应用哪台设备的配置"</span>),
+<a href=#305 id=305 data-nosnippet>305</a>    (<span class="string">"Also apply hooks configuration (check paths!)"</span>, <span class="string">"同时应用 hooks 配置（注意检查路径）"</span>),
+<a href=#306 id=306 data-nosnippet>306</a>    (<span class="string">"Enable automatic maintenance"</span>, <span class="string">"启用自动维护"</span>),
+<a href=#307 id=307 data-nosnippet>307</a>    (<span class="string">"Disable automatic maintenance"</span>, <span class="string">"停用自动维护"</span>),
+<a href=#308 id=308 data-nosnippet>308</a>    (<span class="string">"Show maintenance status without changing anything"</span>, <span class="string">"只显示维护状态，不做改动"</span>),
+<a href=#309 id=309 data-nosnippet>309</a>    (<span class="string">"Preview maintenance without changing state or files"</span>, <span class="string">"预览维护结果，不做改动"</span>),
+<a href=#310 id=310 data-nosnippet>310</a>    (<span class="string">"Apply maintenance lifecycle and file actions now"</span>, <span class="string">"立即执行一次维护"</span>),
+<a href=#311 id=311 data-nosnippet>311</a>    (<span class="string">"Session ID"</span>, <span class="string">"会话 ID"</span>),
+<a href=#312 id=312 data-nosnippet>312</a>    (<span class="string">"Output JSON"</span>, <span class="string">"输出 JSON"</span>),
+<a href=#313 id=313 data-nosnippet>313</a>    (<span class="string">"Output as JSON"</span>, <span class="string">"输出 JSON"</span>),
+<a href=#314 id=314 data-nosnippet>314</a>    (<span class="string">"Filter by project name"</span>, <span class="string">"只看指定项目"</span>),
+<a href=#315 id=315 data-nosnippet>315</a>    (<span class="string">"Show session IDs"</span>, <span class="string">"显示会话 ID"</span>),
+<a href=#316 id=316 data-nosnippet>316</a>    (<span class="string">"Search keywords (multiple words are AND-matched)"</span>, <span class="string">"关键词（多个词需同时命中）"</span>),
+<a href=#317 id=317 data-nosnippet>317</a>    (<span class="string">"Only search sessions active within this duration (e.g., \"1d\", \"3h\", \"1w\")"</span>, <span class="string">"只搜这段时间内活动过的会话（如 \"1d\"、\"3h\"、\"1w\"）"</span>),
+<a href=#318 id=318 data-nosnippet>318</a>    (<span class="string">"Context chars around each match (default: 100)"</span>, <span class="string">"命中位置前后各显示多少字符"</span>),
+<a href=#319 id=319 data-nosnippet>319</a>    (<span class="string">"Maximum number of sessions (and memory files) to show, 3 matches each (default: 10)"</span>, <span class="string">"最多显示多少个会话和记忆文件，每个最多 3 处命中"</span>),
+<a href=#320 id=320 data-nosnippet>320</a>    (<span class="string">"Search only user messages (default: both user and assistant)"</span>, <span class="string">"只搜用户消息（默认也搜助手回复）"</span>),
+<a href=#321 id=321 data-nosnippet>321</a>    (<span class="string">"Search only sessions currently visible to maintenance"</span>, <span class="string">"只搜未隐藏、未回收的会话"</span>),
+<a href=#322 id=322 data-nosnippet>322</a>    (<span class="string">"Treat the whole query as one phrase instead of whitespace-separated keywords"</span>, <span class="string">"把整句当作一个短语，不按空格拆词"</span>),
+<a href=#323 id=323 data-nosnippet>323</a>    (<span class="string">"Also search tool outputs (command output, file reads) of every session; slow. Without it, tool outputs are only searched in the current project when nothing else matched"</span>, <span class="string">"同时搜所有会话的工具输出（命令输出、读取的文件），较慢；默认只在没有命中时搜当前项目的"</span>),
+<a href=#324 id=324 data-nosnippet>324</a>    (<span class="string">"Also search projects hidden by `ccs session ignore`"</span>, <span class="string">"同时搜 `ccs session ignore` 忽略的项目"</span>),
+<a href=#325 id=325 data-nosnippet>325</a>    (<span class="string">"Clean exactly these sessions (full IDs), also when they have a custom title"</span>, <span class="string">"只清理这些会话（完整 ID），有自定义标题的也清理"</span>),
+<a href=#326 id=326 data-nosnippet>326</a>    (<span class="string">"Only this project"</span>, <span class="string">"只处理这个项目"</span>),
+<a href=#327 id=327 data-nosnippet>327</a>    (<span class="string">"Show what would be cleaned and stop"</span>, <span class="string">"只预览，不清理"</span>),
+<a href=#328 id=328 data-nosnippet>328</a>    (<span class="string">"Clean the groups selected by default without asking"</span>, <span class="string">"直接清理默认勾选的分组，不再询问"</span>),
+<a href=#329 id=329 data-nosnippet>329</a>    (<span class="string">"Also delete the sessions from the sync repository, so other devices drop them"</span>, <span class="string">"同时从同步仓库删除，其他设备也会移除"</span>),
+<a href=#330 id=330 data-nosnippet>330</a>    (<span class="string">"Remove subagent transcripts that older versions copied into the sync repository; local files are not touched"</span>, <span class="string">"移除旧版本误传到同步仓库的子代理记录，不动本机文件"</span>),
+<a href=#331 id=331 data-nosnippet>331</a>    (<span class="string">"Output JSON; only a preview unless --yes is given"</span>, <span class="string">"输出 JSON；不加 --yes 只预览"</span>),
+<a href=#332 id=332 data-nosnippet>332</a>    (<span class="string">"Print the saved rules (default when not in a terminal)"</span>, <span class="string">"显示已保存的规则（非终端环境下的默认行为）"</span>),
+<a href=#333 id=333 data-nosnippet>333</a>    (<span class="string">"Add rules: a project name, or an absolute path covering everything below it"</span>, <span class="string">"添加规则：项目名，或绝对路径（包含其下所有内容）"</span>),
+<a href=#334 id=334 data-nosnippet>334</a>    (<span class="string">"Remove rules"</span>, <span class="string">"移除规则"</span>),
+<a href=#335 id=335 data-nosnippet>335</a>    (<span class="string">"Show last N messages"</span>, <span class="string">"显示最后 N 条消息"</span>),
+<a href=#336 id=336 data-nosnippet>336</a>    (<span class="string">"Show first N messages"</span>, <span class="string">"显示最前 N 条消息"</span>),
+<a href=#337 id=337 data-nosnippet>337</a>    (<span class="string">"Show N messages around keyword match"</span>, <span class="string">"显示关键词命中位置附近的消息"</span>),
+<a href=#338 id=338 data-nosnippet>338</a>    (<span class="string">"Number of messages before/after for --around (default: 5)"</span>, <span class="string">"配合 --around，前后各显示几条"</span>),
+<a href=#339 id=339 data-nosnippet>339</a>    (<span class="string">"Show full content without truncation (default for interactive detail view)"</span>, <span class="string">"显示完整内容，不截断"</span>),
+<a href=#340 id=340 data-nosnippet>340</a>    (<span class="string">"New title"</span>, <span class="string">"新标题"</span>),
+<a href=#341 id=341 data-nosnippet>341</a>    (<span class="string">"Specific session ID to restore (restores all if omitted)"</span>, <span class="string">"要恢复的会话 ID（不填则恢复全部）"</span>),
+<a href=#342 id=342 data-nosnippet>342</a>    (<span class="string">"Number of recent sessions per project (default: 3)"</span>, <span class="string">"每个项目显示几个近期会话"</span>),
+<a href=#343 id=343 data-nosnippet>343</a>    (<span class="string">"Only show projects active within this duration (e.g., \"7d\", \"1w\")"</span>, <span class="string">"只看这段时间内活动过的项目（如 \"7d\"、\"1w\"）"</span>),
+<a href=#344 id=344 data-nosnippet>344</a>];
+</code></pre></div></section></main></body></html>
