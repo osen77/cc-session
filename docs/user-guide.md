@@ -608,7 +608,7 @@ ccs session keep <session-id>
 
 **Session ID 前缀。** 所有按 ID 定位的命令（`show`、`rename`、`delete`、`explain`、`restore`、`keep` 等）都接受 ID 前缀，最少 4 个字符，可以直接粘贴 `list`/`search` 输出里的短 ID。完整 ID 精确匹配优先于前缀匹配，因此一个恰好是另一个 ID 前缀的完整 ID 不会被判为歧义；前缀命中多个会话时会列出候选要求收窄。
 
-**搜索关键词拆分。** `search` 把所有参数按空白拆分成多个关键词做 AND 匹配，因此 `search A B` 与 `search "A B"` 等价——引号不会让整串变成一个关键词。确实要匹配含空格的整串时加 `--phrase`。
+**搜索关键词拆分。** `search` 把所有参数按空白和中英文交界拆分成多个关键词做 AND 匹配（拆出单个字的不拆，如「第3章」），因此 `search A B` 与 `search "A B"` 等价——引号不会让整串变成一个关键词。确实要匹配含空格的整串时加 `--phrase`。
 
 **搜索范围与速度。** 默认匹配用户消息、助手回复和工具输入：Bash 命令及其 description、文件路径、Grep/Glob pattern、子代理 prompt、URL、skill 参数。工具输出里含 error/failed/fatal/panic/错误/失败 等标记的短行（每段最多 20 行、每行截到 300 字）也进索引，Read/Grep/Glob 读到的代码除外。Edit/Write 的正文不进索引。这些文本存在 `{config_dir}/search-index/` 下的增量索引里，约占原始 JSONL 的 1%，所以热查询在 1 秒左右。首次运行要全量建索引，之后只解析会话文件新追加的部分，会话被改写时重建该条。其余工具输出（普通命令输出、读文件结果）体积太大，不进索引，以下两种情况才搜：
 

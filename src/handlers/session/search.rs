@@ -40,6 +40,9 @@ pub(super) struct SessionSearchResult {
     /// `Some(0)` means the keywords appear adjacent ("AB" for a query of "A B").
     /// `None` for OR results, where not every keyword is present.
     pub(super) best_gap: Option<usize>,
+    /// How many of the keywords occur anywhere in the session, its title included. A
+    /// partial result can still hold every keyword, only never in one message.
+    pub(super) keywords_matched: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -203,8 +206,38 @@ pub(super) fn memory_search_roots_from_sessions(
 /// Upper bound on matches collected per session, also the normalizer for match counts.
 pub(super) const MAX_MATCHES_PER_SESSION: usize = 20;
 
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}')
+}
+
+/// Split a keyword where CJK text meets Latin letters or digits: whether people put a
+/// space there is a matter of taste, so 「Figma导出」 has to find 「Figma 导出」 too.
+/// Adjacent hits still rank first by proximity. A keyword that would leave a one-character
+/// piece (「第3章」) stays whole, since such a piece matches almost everything.
+fn split_mixed_scripts(keyword: &str) -> Vec<String> {
+    let mut pieces = vec![String::new()];
+    let mut previous: Option<char> = None;
+    for c in keyword.chars() {
+        let boundary = previous.is_some_and(|p| {
+            (is_cjk(p) && c.is_ascii_alphanumeric()) || (p.is_ascii_alphanumeric() && is_cjk(c))
+        });
+        if boundary {
+            pieces.push(String::new());
+        }
+        if let Some(piece) = pieces.last_mut() {
+            piece.push(c);
+        }
+        previous = Some(c);
+    }
+    if pieces.iter().any(|piece| piece.chars().count() < 2) {
+        return vec![keyword.to_string()];
+    }
+    pieces
+}
+
 /// Split raw CLI keywords on Unicode whitespace so `search "A B"` and `search A B`
-/// behave identically. With `phrase`, the whole query stays a single keyword.
+/// behave identically, and where scripts meet. With `phrase`, the whole query stays a
+/// single keyword.
 pub(super) fn normalize_keywords(raw: &[&str], phrase: bool) -> Vec<String> {
     if phrase {
         let joined = raw.join(" ").trim().to_string();
@@ -217,7 +250,7 @@ pub(super) fn normalize_keywords(raw: &[&str], phrase: bool) -> Vec<String> {
 
     raw.iter()
         .flat_map(|k| k.split_whitespace())
-        .map(|k| k.to_string())
+        .flat_map(split_mixed_scripts)
         .collect()
 }
 
@@ -328,6 +361,15 @@ pub(super) fn search_sessions_full(
     )
 }
 
+/// One text that holds at least one keyword.
+pub(super) struct TextHit {
+    pub(super) found: SearchMatch,
+    /// Keyword gap, for AND hits only.
+    pub(super) gap: Option<usize>,
+    /// Indices of the keywords it holds.
+    pub(super) keywords: Vec<usize>,
+}
+
 /// Lowercased query shared by every per-session scan.
 pub(super) struct SearchQuery {
     pub(super) keywords_lower: Vec<String>,
@@ -352,12 +394,8 @@ impl SearchQuery {
         self.keywords_lower.len() > 1
     }
 
-    /// Match one text. Returns the match and, for AND hits, the keyword gap.
-    pub(super) fn match_text(
-        &self,
-        text: &str,
-        role: &str,
-    ) -> Option<(SearchMatch, Option<usize>)> {
+    /// Match one text.
+    pub(super) fn match_text(&self, text: &str, role: &str) -> Option<TextHit> {
         // Cheap byte-level pre-filter; char work only happens on a hit.
         let text_lower = text.to_lowercase();
         let matched_idx: Vec<usize> = self
@@ -375,23 +413,25 @@ impl SearchQuery {
             // Center the snippet on the tightest window covering every keyword.
             let (gap, start) = min_cover_gap(&lower_chars, &self.keywords_chars).unwrap_or((0, 0));
             let snippet = extract_snippet_at(text, start, self.context_chars);
-            Some((
-                SearchMatch {
+            Some(TextHit {
+                found: SearchMatch {
                     role: role.to_string(),
                     snippet,
                 },
-                Some(gap),
-            ))
+                gap: Some(gap),
+                keywords: matched_idx,
+            })
         } else if self.multi_keyword() {
             let first = matched_idx[0];
             let pos = find_char_pos(&lower_chars, &self.keywords_chars[first]).unwrap_or(0);
-            Some((
-                SearchMatch {
+            Some(TextHit {
+                found: SearchMatch {
                     role: role.to_string(),
                     snippet: extract_snippet_at(text, pos, self.context_chars),
                 },
-                None,
-            ))
+                gap: None,
+                keywords: matched_idx,
+            })
         } else {
             None
         }
@@ -479,6 +519,7 @@ pub(super) fn bucket_results(
     and_bucket: MatchBucket,
     or_bucket: MatchBucket,
     source: MatchSource,
+    keywords_matched: usize,
 ) -> Vec<SessionSearchResult> {
     let recency_score = calculate_recency_score(session.last_activity.as_deref());
     let mut results = Vec::new();
@@ -490,6 +531,7 @@ pub(super) fn bucket_results(
             match_mode: MatchMode::And,
             match_source: source,
             best_gap: and_bucket.best_gap,
+            keywords_matched,
             current: false,
         });
     }
@@ -501,13 +543,18 @@ pub(super) fn bucket_results(
             match_mode: MatchMode::Or,
             match_source: source,
             best_gap: None,
+            keywords_matched,
             current: false,
         });
     }
     results
 }
 
-/// Match message text and tool inputs of one session.
+/// Score bonus when the title alone holds every keyword: a title says what the whole
+/// session is about, a message only what it touched on.
+pub(super) const TITLE_BONUS: f64 = 0.35;
+
+/// Match the title, message text and tool inputs of one session.
 pub(super) fn search_session_messages(
     session: &SessionSummary,
     query: &SearchQuery,
@@ -515,6 +562,7 @@ pub(super) fn search_session_messages(
 ) -> Vec<SessionSearchResult> {
     // [message AND, message OR, tool-output AND, tool-output OR]
     let mut buckets: [MatchBucket; 4] = Default::default();
+    let mut seen: HashSet<usize> = HashSet::new();
     for message in searchable_messages(session, index) {
         // Only a full set of message AND matches ends the scan early: partial matches of
         // common words must not hide a full match further down the session.
@@ -524,10 +572,22 @@ pub(super) fn search_session_messages(
         if query.user_only && message.role != "user" {
             continue;
         }
-        if let Some((m, gap)) = query.match_text(&message.content, &message.role) {
+        if let Some(hit) = query.match_text(&message.content, &message.role) {
             let tool = usize::from(message.role == crate::session_search::TOOL_ROLE) * 2;
-            let slot = tool + usize::from(gap.is_none());
-            buckets[slot].push(m, gap);
+            let slot = tool + usize::from(hit.gap.is_none());
+            seen.extend(hit.keywords);
+            buckets[slot].push(hit.found, hit.gap);
+        }
+    }
+    // Read last, so its snippet only stands in where no message has one to show.
+    let title = query.match_text(&session.title, "title");
+    let titled = title.as_ref().is_some_and(|hit| hit.gap.is_some());
+    if let Some(hit) = title {
+        seen.extend(hit.keywords);
+        let bucket = &mut buckets[usize::from(hit.gap.is_none())];
+        // Most titles are taken from a message: counting both would report one hit twice.
+        if bucket.matches.is_empty() {
+            bucket.push(hit.found, hit.gap);
         }
     }
     let [content_and, content_or, tool_and, tool_or] = buckets;
@@ -547,7 +607,20 @@ pub(super) fn search_session_messages(
             MatchMode::And => (bucket, MatchBucket::default()),
             MatchMode::Or => (MatchBucket::default(), bucket),
         };
-        results.extend(bucket_results(session, and_bucket, or_bucket, source));
+        results.extend(bucket_results(
+            session,
+            and_bucket,
+            or_bucket,
+            source,
+            seen.len(),
+        ));
+    }
+    if titled {
+        for result in &mut results {
+            if result.match_mode == MatchMode::And {
+                result.score += TITLE_BONUS;
+            }
+        }
     }
     results
 }
@@ -559,6 +632,7 @@ pub(super) fn search_session_tool_output(
 ) -> Vec<SessionSearchResult> {
     let mut and_bucket = MatchBucket::default();
     let mut or_bucket = MatchBucket::default();
+    let mut seen: HashSet<usize> = HashSet::new();
     for message in collect_display_messages_for_summary_mode(session, ContentMode::Search) {
         if and_bucket.is_full() {
             break;
@@ -566,15 +640,22 @@ pub(super) fn search_session_tool_output(
         let Some(output) = message.tool_output.as_deref() else {
             continue;
         };
-        if let Some((m, gap)) = query.match_text(output, "tool") {
-            if gap.is_some() {
-                and_bucket.push(m, gap);
+        if let Some(hit) = query.match_text(output, "tool") {
+            seen.extend(hit.keywords);
+            if hit.gap.is_some() {
+                and_bucket.push(hit.found, hit.gap);
             } else {
-                or_bucket.push(m, None);
+                or_bucket.push(hit.found, None);
             }
         }
     }
-    bucket_results(session, and_bucket, or_bucket, MatchSource::ToolOutput)
+    bucket_results(
+        session,
+        and_bucket,
+        or_bucket,
+        MatchSource::ToolOutput,
+        seen.len(),
+    )
 }
 
 pub(super) fn search_sessions_full_with_agy_db(
@@ -609,6 +690,7 @@ pub(super) fn search_sessions_full_with_agy_db(
             session.source != "agy"
                 || agy_prefilter.as_ref().is_none_or(|prefilter| {
                     prefilter.should_scan_session(&session.session_id, &session.file_path)
+                        || query.match_text(&session.title, "title").is_some()
                 })
         })
         .flat_map_iter(|session| search_session_messages(session, &query, index.as_ref()))
@@ -648,12 +730,13 @@ pub(super) fn search_sessions_full_with_agy_db(
     results
 }
 
-/// Sort order: AND before OR, message evidence before tool-output-only evidence, the
+/// Sort order: AND before OR, more keywords before fewer, message evidence before tool-output-only evidence, the
 /// caller's own running session last, then by score.
 pub(super) fn sort_search_results(results: &mut [SessionSearchResult]) {
     results.sort_by(|a, b| {
         a.match_mode
             .cmp(&b.match_mode)
+            .then_with(|| b.keywords_matched.cmp(&a.keywords_matched))
             .then_with(|| a.match_source.cmp(&b.match_source))
             .then_with(|| a.current.cmp(&b.current))
             .then_with(|| {
@@ -1030,6 +1113,7 @@ pub fn handle_session_search(
                     "current_session": r.current,
                     "proximity": proximity_score(r.best_gap),
                     "keyword_gap": r.best_gap,
+                    "keywords_matched": r.keywords_matched,
                     "match_count": r.matches.len(),
                     "matches": &r.matches[..r.matches.len().min(SHOWN_MATCHES_PER_SESSION)],
                 })
@@ -1049,6 +1133,7 @@ pub fn handle_session_search(
 
         let mut payload = serde_json::json!({
             "query": query_display,
+            "keywords": keywords,
             "total_matches": total_matches,
             "total_sessions": total_sessions,
             "ignored_sessions": ignored_sessions.len(),

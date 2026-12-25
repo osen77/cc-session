@@ -7637,6 +7637,52 @@ mod tests {
     }
 
     #[test]
+    fn keywords_split_where_cjk_meets_latin_but_never_into_single_characters() {
+        let split = |raw: &str| normalize_keywords(&[raw], false);
+        assert_eq!(split("Figma导出"), vec!["Figma", "导出"]);
+        assert_eq!(split("ovis搜索v2功能"), vec!["ovis", "搜索", "v2", "功能"]);
+        assert_eq!(
+            split("gpt-5版本"),
+            vec!["gpt-5版本".replace("版本", ""), "版本".into()]
+        );
+        assert_eq!(split("第3章"), vec!["第3章"]);
+        assert_eq!(normalize_keywords(&["Figma导出"], true), vec!["Figma导出"]);
+    }
+
+    #[test]
+    fn a_title_with_every_keyword_is_a_full_match_and_ranks_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let line = |text: &str| {
+            format!(
+                r#"{{"type":"user","timestamp":"2026-08-02T00:00:00Z","message":{{"role":"user","content":"{text}"}}}}"#
+            )
+        };
+        let mut named = write_claude_session(temp.path(), "named", &[&line("看看这个")]);
+        named.title = "ph-cli 集成 Figma 导出功能".to_string();
+        let told = write_claude_session(temp.path(), "told", &[&line("Figma 导出")]);
+        let spread =
+            write_claude_session(temp.path(), "spread", &[&line("Figma 稿"), &line("导出")]);
+        let partial = write_claude_session(temp.path(), "partial", &[&line("Figma 稿")]);
+
+        let results = search_sessions_full(
+            &[partial, spread, told, named],
+            &["figma", "导出"],
+            50,
+            false,
+        );
+        let order: Vec<(&str, usize)> = results
+            .iter()
+            .map(|r| (r.summary.session_id.as_str(), r.keywords_matched))
+            .collect();
+        // A session holding both words apart comes before one holding a single word.
+        assert_eq!(
+            order,
+            vec![("named", 2), ("told", 2), ("spread", 2), ("partial", 1)]
+        );
+        assert_eq!(results[0].matches[0].role, "title");
+    }
+
+    #[test]
     fn around_anchor_falls_back_to_tool_output_and_annotates_it() {
         let temp = tempfile::tempdir().unwrap();
         let summary = write_claude_session(temp.path(), "s1", &BASH_TURN);
@@ -7666,6 +7712,7 @@ mod tests {
             match_source: MatchSource::Content,
             current: false,
             best_gap: None,
+            keywords_matched: 1,
         };
         let mut results = vec![
             result("me", "here", 0.9),

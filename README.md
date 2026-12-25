@@ -193,7 +193,7 @@ ccs session --source omp show <session-id>
 
 正常扫描保持安静，不会因为扫描结果完整而额外输出提示。如果某些文件损坏、无权读取，或 session index cache 读写失败，`ccs` 会尽量保留其余结果，并在文本命令的 stderr 输出**一条聚合的 degraded warning**；逐条扫描诊断只写入文件日志，不会污染业务输出。Claude projects 根目录的 `read_dir` 失败也按 best-effort 处理：该来源记为 I/O degraded，但不会阻断 Codex/OMP 扫描或已经取得的结果。warning 中只包含稳定的 `path_hash` 和受控摘要，不包含完整路径、会话正文、原始错误内容或 cache 原始路径/错误；cache 诊断细节仅写入文件日志。
 
-`session search` 把参数按空白拆分成多个关键词做 AND 匹配（`search A B` 与 `search "A B"` 等价，`--phrase` 保留整串），并按关键词邻近度加权排序——原文写作「AB」「A和B」的会话会上浮，JSON 中对应 `proximity` 与 `keyword_gap` 字段。所有按 ID 定位的会话命令都接受 4 个字符以上的 ID 前缀。带 `--json` 的命令失败时错误同样以 JSON 写入 stdout（退出码 1），不会留下空输出。
+`session search` 把参数按空白和中英文交界拆分成多个关键词做 AND 匹配（`Figma导出` 等同于 `Figma 导出`；`search A B` 与 `search "A B"` 等价，`--phrase` 保留整串），并按关键词邻近度加权排序——原文写作「AB」「A和B」的会话会上浮，JSON 中对应 `proximity` 与 `keyword_gap` 字段。会话标题同样参与匹配，标题含全部关键词的排在前面；没有单条消息含全部关键词时，按整个会话命中的关键词数（`keywords_matched`）排序。所有按 ID 定位的会话命令都接受 4 个字符以上的 ID 前缀。带 `--json` 的命令失败时错误同样以 JSON 写入 stdout（退出码 1），不会留下空输出。
 
 `session overview --json`、`session search --json` 和 `session show --json` 的业务 JSON 顶层会增加 `schema_version: 1` 与 `diagnostics`。其中 `diagnostics.diagnostic_id` 是本次扫描的关联 ID；它与同一次运行文件日志中的 `invocation=I-...` 使用同一个值，可据此在日志中定位详细诊断。`diagnostics.degraded` 始终是由计数器计算出的明确布尔值：clean 为 `false`，存在坏文件、I/O、cache 或被抑制 warning 时为 `true`。`diagnostics` 同时包含扫描计数、cache 命中/未命中、阶段耗时和受限 warning 摘要，字段语义见[用户指南的诊断字段表](docs/user-guide.md#扫描诊断与-json-输出)。
 
